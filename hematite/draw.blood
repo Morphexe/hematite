@@ -143,12 +143,11 @@ struct Port { on:bool=false, link:f32=0.0, x0:f32=0.0, y0:f32=0.0, x1:f32=0.0, y
 
 priv fn Port.misses(p:Port,r:base.Rect) -> bool { r.right()<=p.x0 || r.x>=p.x1 || r.bottom()<=p.y0 || r.y>=p.y1 }
 
-priv fn inside(t:layout.Tree,st:css.Styles,parent:u32,outer:Port,link:f32) -> Port {
+priv fn inside(t:layout.Tree,st:css.Styles,parent:u32,r:base.Rect,outer:Port,link:f32) -> Port {
     let b=t.boxes[parent]
     if b.style>=st.pool.len() { return outer }
     let s=st.pool[b.style]
     if s.overflow_x is .Visible && s.overflow_y is .Visible { return outer }
-    let r=t.page_rect(parent)
     let p=Port { on:true,link,x0:r.x,y0:r.y,x1:r.right(),y1:r.bottom() }
     if s.overflow_x is .Visible { p.x0= -std.f32.MAX; p.x1=std.f32.MAX }
     if s.overflow_y is .Visible { p.y0= -std.f32.MAX; p.y1=std.f32.MAX }
@@ -161,16 +160,16 @@ priv fn inside(t:layout.Tree,st:css.Styles,parent:u32,outer:Port,link:f32) -> Po
     p
 }
 
-priv fn build_list(mut p:Page,t:layout.Tree,mut near:Around,mut db:fonts.FontDb,mut a:Atlas,mut out:Vec<f32>) -> u32 {
+priv fn build_list(mut p:Page,t:layout.Tree,spots:Vec<Spot>,mut db:fonts.FontDb,mut a:Atlas,mut out:Vec<f32>) -> u32 {
     out.clear()
     // Reserve index zero for the identity transform.
     four(mut out,0.0,0.0,0.0,0.0)
     plot_records(mut p,t,mut out)
     let links:Vec<f32> = Vec.filled(t.boxes.len(),0.0)
     let viewport=base.Rect { x:0.0,y:0.0,w:p.viewport.w,h:p.viewport.h }
-    // Tracks are in node order; most boxes have none.
-    let moving:Set<u32> = Set.new()
-    for tr in p.tracks { if !tr.frames.is_empty() { moving.insert(tr.node.ix) } }
+    // Tracks are in node order: where those of a node begin.
+    let moving:Map<u32,u64> = Map.new()
+    for k in 0..p.tracks.len() { if k==0 || p.tracks[k-1].node!=p.tracks[k].node { moving.insert(p.tracks[k].node.ix,k) } }
     for i in p.order {
         let b=t.boxes[i]
         let parent=if b.parent==layout.NONE { 0.0 } else { links[b.parent] }
@@ -178,23 +177,25 @@ priv fn build_list(mut p:Page,t:layout.Tree,mut near:Around,mut db:fonts.FontDb,
         if b.style>=p.styles.pool.len() || b.node.is_none() || !(p.doc.at(b.node).kind is .Element) { continue }
         let s=p.styles.pool[b.style]
         let count:u64=0
-        if moving.contains(b.node.ix) { for tr in p.tracks { if tr.node==b.node && !tr.frames.is_empty() { count+=1 } } }
+        let from=if moving.is_empty() { p.tracks.len() } else { moving.lookup(b.node.ix) ?? p.tracks.len() }
+        let to=from
+        while to<p.tracks.len() && p.tracks[to].node==b.node { if !p.tracks[to].frames.is_empty() { count+=1 }; to+=1 }
         let depth:f32=0.0
         for anchor in p.anchors { if anchor.node==b.node { depth=anchor.depth } }
         if count==0 && s.transform.is_empty() && s.opacity==1.0 && depth==0.0 { continue }
-        let r=t.page_rect(i)
+        let r=spots[i].rect
         let q=pose(p.styles,s.transform,r)
         links[i]=(out.len()/4).to_f32()
         four(mut out,parent,count.to_f32(),depth,s.opacity)
         four(mut out,r.x+p.styles.resolve(s.transform_origin.0,r.w),r.y+p.styles.resolve(s.transform_origin.1,r.h),q.x,q.y)
         four(mut out,q.sx,q.sy,q.angle,0.0)
         let pw=if b.parent==layout.NONE { viewport.w } else { t.boxes[b.parent].w }
-        for tr in p.tracks { if tr.node==b.node && !tr.frames.is_empty() { motion(mut out,mut p.styles,tr,r,pw) } }
+        for k in from..to { if !p.tracks[k].frames.is_empty() { motion(mut out,mut p.styles,p.tracks[k],r,pw) } }
     }
     let ports:Vec<Port> = Vec.filled(t.boxes.len(),Port {})
     for i in p.order {
         let up=t.boxes[i].parent
-        if up!=layout.NONE { ports[i]=inside(t,p.styles,up,ports[up],links[up]) }
+        if up!=layout.NONE { ports[i]=inside(t,p.styles,up,spots[up].rect,ports[up],links[up]) }
     }
     for hit in mut p.targets {
         hit.link=links[hit.box].to_u64()
@@ -212,13 +213,14 @@ priv fn build_list(mut p:Page,t:layout.Tree,mut near:Around,mut db:fonts.FontDb,
     for i in p.order {
         let b=t.boxes[i]
         if b.style>=p.styles.pool.len() { continue }
-        let s=p.styles.pool[b.style]
-        if !(p.styles.texts[s.text].visibility is .Visible) { continue }
-        let r=t.page_rect(i)
+        let r=spots[i].rect
         // Moving together with the area that clips it, a box outside can never show.
         let port=ports[i]
         let cut=port.on && port.link==links[i]
-        let clip=clip_in(mut near,t,p.styles,b.parent,viewport)
+        let s=p.styles.pool[b.style]
+        if cut && b.lines_from==b.lines_to && port.misses(r) && s.box_shadows.is_empty() && s.outline.width<=0.0 { continue }
+        if !(p.styles.texts[s.text].visibility is .Visible) { continue }
+        let clip=spots[i].clip
         let brush=Brush { node:links[i],clip }
         let shows=!(cut && port.misses(r))
         if (shows || !s.box_shadows.is_empty() || s.outline.width>0.0) && b.node.is_some() && p.doc.at(b.node).kind is .Element && !r.is_empty() {

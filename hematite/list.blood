@@ -51,10 +51,15 @@ struct List {
     /// All items as dragged, and those of them that pass the filter.
     order:Vec<u32> = []
     shown:Vec<u32> = []
+    /// Text of each item for the filter, in lower case, made when first needed, and what it was last for.
+    texts:Vec<Option<str>> = []
+    query:str=""
     /// Place in shown of the first row, and the distance from one row to the next.
     first:u64=0
     pitch:f32=0.0
     moved:bool=true
+    /// The item that had the focus when its row left the window. It gets it back.
+    lost:Option<u32> = .None
 }
 
 /// Rows kept beyond each edge of the view, so that most scrolling changes nothing.
@@ -66,9 +71,10 @@ const MARGIN:u64=4
 pub fn Ui.list(mut ui:Ui,name:str,move rows:Vec<Item>) {
     let at=0u64
     while at<ui.lists.len() && ui.lists[at].name!=name { at+=1 }
-    if at==ui.lists.len() { ui.lists.push(Items { name:name.clone(),rows:[] }) }
-    else if ui.lists[at].rows==rows { return }
+    let known=at<ui.lists.len()
+    if !known { ui.lists.push(Items { name:name.clone(),rows:[] }) }
     let edit=between(ui.lists[at].rows,rows)
+    if known && edit.old==edit.now && edit.head==edit.now { return }
     ui.lists[at].rows=move rows
     let .Ok(page)=try ui.pages.pop() else { ui.lists_changed=true; return }
     if !ui.lists_changed && !renew(mut page,ui.lists[at],edit,ui.values) { ui.lists_changed=true }
@@ -89,6 +95,24 @@ priv fn between(old:Vec<Item>,now:Vec<Item>) -> Edit {
 
 /// The place of the first row that is neither kept nor rewritten.
 priv fn Edit.both(e:Edit) -> u64 { std.num.min(e.old,e.now)-e.tail }
+
+/// Replace one row. Unlike Ui.list this does not look at the others. False when there is no such row.
+pub fn Ui.list_row(mut ui:Ui,name:str,index:u64,item:Item) -> bool {
+    for i in 0..ui.lists.len() {
+        if ui.lists[i].name!=name { continue }
+        let n=ui.lists[i].rows.len()
+        if index>=n { return false }
+        if ui.lists[i].rows[index]==item { return true }
+        ui.lists[i].rows[index]=copied(item)
+        let .Ok(page)=try ui.pages.pop() else { ui.lists_changed=true; return true }
+        if !ui.lists_changed && !renew(mut page,ui.lists[i],Edit { old:n,now:n,head:index,tail:n-1-index },ui.values) { ui.lists_changed=true }
+        ui.pages.push(move page)
+        return true
+    }
+    false
+}
+
+priv fn copied(item:Item) -> Item { Item { key:item.key.clone(),title:item.title.clone(),detail:item.detail.clone() } }
 
 priv fn tokens(item:Item) -> Vec<(str,str)> {
     [("{{item.key}}",item.key.clone()),("{{item.title}}",item.title.clone()),("{{item.detail}}",item.detail.clone())]
@@ -116,7 +140,7 @@ priv fn blank() -> Vec<(str,str)> { tokens(Item { key:"",title:"" }) }
 priv fn has_token(text:str) -> bool { text.contains("{{") }
 
 priv fn make_row(mut d:dom.Document,content:base.NodeId,window:bool,id:u32,item:Item) -> Row {
-    let row=Row { id,item:Item { key:item.key.clone(),title:item.title.clone(),detail:item.detail.clone() },tops:[],slots:[],keys:[] }
+    let row=Row { id,item:copied(item),tops:[],slots:[],keys:[] }
     let key=d.atoms.intern("data-key")
     let root=d.root
     let child=d.at(content).first
@@ -165,7 +189,8 @@ priv fn each(mut d:dom.Document,lists:Vec<Items>,mut made:Set<u32>) -> Option<Ve
         while n.is_some() {
             let el=d.at(n)
             if el.kind is .Text {
-                list.text.push(el.text)
+                // What stands between the elements is not part of a row.
+                if el.parent!=content { list.text.push(el.text) }
                 if el.parent==content && !el.text.trim().is_empty() { count+=1 }
                 if has_token(fill(el.text,blank())) { list.shared=true }
             }
@@ -232,9 +257,16 @@ priv fn take_row(mut p:Page,mut list:List,id:u32,item:Item,values:Vec<(str,str)>
             while n.is_some() { p.born.push(n); n=p.doc.next_in(n,top) }
         }
         move old
-    } else { make_row(mut p.doc,list.content,list.window,id,item) }
+    } else {
+        let made=make_row(mut p.doc,list.content,list.window,id,item)
+        for top in made.tops {
+            let n=top
+            while n.is_some() { if control(p.doc,n) { p.controls.insert(n.ix) }; n=p.doc.next_in(n,top) }
+        }
+        move made
+    }
     row.id=id
-    row.item=Item { key:item.key.clone(),title:item.title.clone(),detail:item.detail.clone() }
+    row.item=copied(item)
     fill_row(mut p.doc,row,values,false)
     choose(mut p,row.keys,p.model)
     row
@@ -245,14 +277,24 @@ priv fn renew(mut p:Page,items:Items,edit:Edit,values:Vec<(str,str)>) -> bool {
     for list in p.lists {
         if list.name!=items.name { continue }
         if !list.live { return false }
-        for item in items.rows { if !valid(list,item) { return false } }
+        for i in edit.head..edit.now-edit.tail { if !valid(list,items.rows[i]) { return false } }
     }
     let lists=std.mem.replace(mut p.lists,[])
     for list in mut lists {
         if list.name!=items.name { continue }
         p.changed=true
         if list.window {
-            list.order=[i.to_u32() for i in 0..items.rows.len()]
+            if list.dragged || edit.old!=edit.now { list.order=[i.to_u32() for i in 0..items.rows.len()] }
+            // Texts of the kept items stay.
+            if edit.old==edit.now { for i in edit.head..std.num.min(edit.now-edit.tail,list.texts.len()) { list.texts[i]=.None } }
+            else if !list.texts.is_empty() {
+                let texts:Vec<Option<str>> = []
+                for i in 0..edit.now {
+                    let from=if i<edit.head { i } else if i>=edit.now-edit.tail { i+edit.old-edit.now } else { std.u64.MAX }
+                    texts.push(if from<list.texts.len() { std.mem.replace(mut list.texts[from],.None) } else { .None })
+                }
+                list.texts=move texts
+            }
             let kept:Vec<Row> = []
             for row in move std.mem.replace(mut list.rows,[]) {
                 let id=row.id.to_u64()
@@ -263,8 +305,19 @@ priv fn renew(mut p:Page,items:Items,edit:Edit,values:Vec<(str,str)>) -> bool {
                 kept.push(move row)
             }
             list.rows=move kept
-            list.shown=sift(p,list,items.rows)
-            list.moved=true
+            if list.lost is .Some(id) {
+                if id>=edit.old-edit.tail { list.lost=.Some((id.to_u64()+edit.now-edit.old).to_u32()) }
+                else if id>=edit.both() { list.lost=.None }
+            }
+            // The same rows in the same order, unless one passes the filter now or no longer does.
+            let same=!list.dragged && edit.old==edit.now
+            if same && !list.query.is_empty() {
+                for i in edit.head..edit.now-edit.tail {
+                    if list.shown.contains(i.to_u32())!=unorm.lower(fill(list.text,tokens(items.rows[i]))).contains(list.query) { same=false; break }
+                }
+            }
+            if !same { sift(p,mut list,items.rows,false); list.moved=true }
+            list.dragged=false
         } else { change_rows(mut p,mut list,items.rows,edit,values) }
     }
     p.lists=move lists
@@ -273,7 +326,7 @@ priv fn renew(mut p:Page,items:Items,edit:Edit,values:Vec<(str,str)>) -> bool {
 
 priv fn reuse(mut p:Page,mut row:Row,id:u32,item:Item,values:Vec<(str,str)>) {
     row.id=id
-    row.item=Item { key:item.key.clone(),title:item.title.clone(),detail:item.detail.clone() }
+    row.item=copied(item)
     fill_row(mut p.doc,row,values,false)
     choose(mut p,row.keys,p.model)
 }
@@ -321,11 +374,20 @@ priv fn pass(mut p:Page,list:List,row:Row) {
     }
 }
 
-/// The items of a windowed list that pass its filter.
-priv fn sift(p:Page,list:List,items:Vec<Item>) -> Vec<u32> {
+/// Find the items of a windowed list that pass its filter. `narrower`: only the query changed.
+/// When it got longer, what failed before fails again.
+priv fn sift(p:Page,mut list:List,items:Vec<Item>,narrower:bool) {
     let query=if list.field.is_empty() { "" } else { query_of(p,list.field) }
-    if query.is_empty() { return list.order.clone() }
-    [id for id in list.order if unorm.lower(fill(list.text,tokens(items[id]))).contains(query)]
+    if query.is_empty() { list.shown=list.order.clone(); list.query=""; return }
+    while list.texts.len()<items.len() { list.texts.push(.None) }
+    let among=if narrower && !list.query.is_empty() && query.contains(list.query) { std.mem.replace(mut list.shown,[]) } else { list.order.clone() }
+    let out:Vec<u32> = []
+    for id in among {
+        if list.texts[id].is_none() { list.texts[id]=.Some(unorm.lower(fill(list.text,tokens(items[id])))) }
+        if list.texts[id] is .Some(text) && text.contains(query) { out.push(id) }
+    }
+    list.shown=move out
+    list.query=move query
 }
 
 /// The player changed an editable field: filter whatever names it.
@@ -336,7 +398,7 @@ priv fn filter(mut p:Page,field:str,query:str,groups:Vec<Items>) {
     for list in mut lists {
         if list.field!=field { continue }
         if list.window {
-            for group in groups { if group.name==list.name { list.shown=sift(p,list,group.rows) } }
+            for group in groups { if group.name==list.name { sift(p,mut list,group.rows,true) } }
             list.moved=true
         } else { for i in 0..list.rows.len() { pass(mut p,list,list.rows[i]) } }
     }
@@ -369,7 +431,7 @@ priv fn reordered(mut p:Page,from:base.NodeId,to:base.NodeId,after:bool,groups:V
             if id==b && after { order.push(a) }
         }
         list.order=move order
-        for group in groups { if group.name==list.name { list.shown=sift(p,list,group.rows) } }
+        for group in groups { if group.name==list.name { sift(p,mut list,group.rows,false) } }
         list.moved=true
     }
     p.lists=move lists
@@ -425,6 +487,7 @@ priv fn place(mut p:Page,mut list:List,from:u64,to:u64,items:Vec<Item>,values:Ve
     for i in from..to { wanted.insert(list.shown[i]) }
     for row in move std.mem.replace(mut list.rows,[]) {
         if wanted.contains(row.id) { kept.insert(row.id,move row); continue }
+        if p.focus==row.tops[0] { list.lost=.Some(row.id) }
         let_go(mut p,row)
         list.spare.push(move row)
     }
@@ -433,6 +496,10 @@ priv fn place(mut p:Page,mut list:List,from:u64,to:u64,items:Vec<Item>,values:Ve
         let id=list.shown[i]
         let row=kept.remove(id) ?? take_row(mut p,mut list,id,items[id],values)
         if row.tops[0]==next { next=p.doc.at(next).next } else { p.doc.insert(list.host,row.tops[0],next) }
+        if list.lost==.Some(id) {
+            if p.focus.is_none() { focus(mut p,row.tops[0]) }
+            list.lost=.None
+        }
         list.rows.push(move row)
     }
 }

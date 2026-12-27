@@ -10,16 +10,31 @@ priv fn next(mut seed:u64,n:u64) -> u64 {
     (seed/65536)%n
 }
 
+/// Where instances begin, without those far outside of what clips them. A row that moves by
+/// itself is drawn even there, because only the shader knows where it is.
+priv fn in_view(ui:Ui) -> Vec<u64> {
+    let out:Vec<u64> = []
+    for i in 0..ui.draws.to_u64() {
+        let at=(ui.first.to_u64()+i*8)*4
+        let h=ui.header.view_of()
+        if h[at+1]>h[at+23]+h[at+21]+9.0 || h[at+1]+h[at+3]<h[at+21]-9.0 { continue }
+        out.push(at)
+    }
+    out
+}
+
 priv fn differs(p:Pair) -> str {
     let a=p.quick
     let b=p.whole
     if p.alike {
-        if a.draws!=b.draws { return "draws ${a.draws} for ${b.draws}" }
+        let s=in_view(a)
+        let t=in_view(b)
+        if s.len()!=t.len() { return "draws ${s.len()} for ${t.len()}" }
         // Place, colours, kind and clip. Numbers of records and tiles may differ.
-        for i in 0..a.draws.to_u64() {
+        for i in 0..s.len() {
             for k in [0u64,1,2,3,4,5,6,7,8,9,10,11,13,14,15,20,21,22,23] {
-                let x=a.header[(a.first.to_u64()+i*8)*4+k]
-                let y=b.header[(b.first.to_u64()+i*8)*4+k]
+                let x=a.header[s[i]+k]
+                let y=b.header[t[i]+k]
                 if std.f32.abs(x-y)>0.01 { return "instance $i, float $k: $x for $y" }
             }
         }
@@ -88,8 +103,15 @@ priv fn act(mut p:Pair,names:Vec<str>,mut seed:u64) -> str {
     else if kind>11 && !p.quick.lists.is_empty() {
         let rows=edited(p.quick.lists[0].rows,a,b)
         let same=[Item { key:r.key.clone(),title:r.title.clone(),detail:r.detail.clone() } for r in rows]
-        p.quick.list("goods",move rows)
-        p.whole.list("goods",move same)
+        // A single changed row can go by itself.
+        let e=between(p.quick.lists[0].rows,rows)
+        if e.old==e.now && e.head+e.tail+1==e.now {
+            if !p.quick.list_row("goods",e.head,rows[e.head]) { return "no such row" }
+            p.whole.list("goods",move same)
+        } else {
+            p.quick.list("goods",move rows)
+            p.whole.list("goods",move same)
+        }
         if p.quick.lists_changed || p.whole.lists_changed { return "wants a reload" }
     }
     else { dt=(a%7).to_f64()*0.1 }
@@ -182,6 +204,19 @@ const SPACED:str = "<body data-render='gpu'><template id='goods'>\n    <button c
 
 const STILL:str = "*{transition:none !important;animation:none !important}"
 
+/// Click into the search field.
+priv fn edit_field(mut ui:Ui) -> bool {
+    for t in ui.pages[0].targets {
+        if attr(ui.pages[0].doc,t.node,"data-edit").is_empty() { continue }
+        let x=t.rect.x+t.rect.w*0.5
+        let y=t.rect.y+t.rect.h*0.5
+        let _=ui.press(x,y)
+        let _=ui.release(x,y)
+        return ui.editing()
+    }
+    false
+}
+
 /// A list with a window beside the same list without, under the same actions.
 priv fn windowed(page:str,rows:u64) -> Option<Pair> {
     let a=pair(page.replace("data-scroll","data-scroll data-virtual"),"$SHOP_RULES$STILL",["coins","query","chosen"],rows)?
@@ -196,6 +231,8 @@ test "a windowed list shows what an ordinary one shows" (seed: u64) {
     let s=seed*7919+17
     for i in 0..150 {
         let one=next(mut s,32768)*65536+next(mut s,65536)
+        // Typing needs the field: go there now and then.
+        if i%25==10 { assert edit_field(mut p.quick) && edit_field(mut p.whole) }
         let error=act(mut p,["coins","chosen"],mut one)
         assert "action $i: $error"=="action $i: "
         let list=p.quick.pages[0].lists[0]
@@ -274,4 +311,95 @@ test "equal rows can be added to and taken from equal rows" {
         while at.is_some() { count+=1; at=page.doc.at(at).next }
         assert count==n && page.lists[0].rows.len()==n
     }
+}
+
+test "an edit never counts a row twice" {
+    for old in 0u64..5 { for now in 0u64..5 {
+        let e=between([Item { key:"1",title:"Same" } for _ in 0..old],[Item { key:"1",title:"Same" } for _ in 0..now])
+        assert e.head+e.tail==std.num.min(old,now)
+    } }
+}
+
+/// Both lists pass the same number of rows.
+priv fn found(p:Pair) -> bool {
+    let count=0u64
+    let q=p.whole.pages[0]
+    // White space around the element counts as a part of the row.
+    for r in q.lists[0].rows { for n in r.tops { if q.doc.at(n).kind is .Element && !q.doc.has_attr(n,base.atom.HIDDEN) { count+=1 } } }
+    p.quick.pages[0].lists[0].shown.len()==count
+}
+
+test "searching a windowed list finds what an ordinary one finds" {
+    for page in [SHOP,SPACED] {
+        let .Some(p)=windowed(page,120) else { assert false; return }
+        assert edit_field(mut p.quick) && edit_field(mut p.whole)
+        let shown:Vec<u64> = []
+        for c in [32u32,49,8,8,118,105,97,108,32,49,8,50,8,8,8,8,8,8,8,57,57] {
+            p.quick.character(c)
+            p.whole.character(c)
+            assert found(p)
+            // Under the filter one row starts to pass, and then no longer does.
+            for detail in ["vial 199","none"] {
+                let row=Item { key:"7",title:"Odd",detail:detail.clone() }
+                assert p.quick.list_row("goods",3,row)
+                let all=[copied(r) for r in p.whole.lists[0].rows]
+                all[3]=copied(row)
+                p.whole.list("goods",move all)
+                for ui in [0u8,1] { if ui==0 { p.quick.update(p.model,-1.0,-1.0,0.016) } else { p.whole.update(p.model,-1.0,-1.0,0.016) } }
+                assert differs(p)==""
+                assert found(p)
+                shown.push(p.quick.pages[0].lists[0].shown.len())
+            }
+        }
+        // It did filter, and rows came back.
+        assert shown.contains(1) || shown.contains(2) || shown.contains(3)
+        assert shown.contains(120) || shown.contains(119)
+    }
+}
+
+test "an element with two transitions gets both" {
+    let .Some(p)=pair("<body data-render='gpu'><button data-key='1'>x</button><p data-key='2'>y</p></body>","body{margin:0}button,p{margin:0;width:100px;height:40px;opacity:1;transition:background-color 1s linear,opacity 1s linear}button:hover,p:hover{background:#fff;opacity:.5}",[],0) else { assert false; return }
+    let ui=move p.quick
+    ui.update(Model {},10.0,10.0,0.0)
+    ui.update(Model {},10.0,50.0,0.1)
+    let page=ui.pages[0]
+    assert page.tracks.len()==4 && page.targets.len()==2
+    for t in page.targets { assert ui.header[t.link*4+1]==2.0 }
+}
+
+test "scrolling moves rows, what they look like and where they are hit" {
+    let .Some(p)=windowed(SPACED,60) else { assert false; return }
+    let ui=move p.quick
+    ui.update(Model {},480.0,300.0,0.016)
+    let node=ui.pages[0].hover
+    let before=0.0f32
+    for t in ui.pages[0].targets { if t.node==node { before=t.rect.y } }
+    assert ui.wheel(480.0,300.0,false)
+    ui.update(Model {},480.0,300.0,0.016)
+    let after=before
+    for t in ui.pages[0].targets { if t.node==node { after=t.rect.y } }
+    assert after==before-48.0 && ui.pages[0].scroll==48.0
+    let drawn=false
+    for i in 0..ui.draws.to_u64() { if ui.header[(ui.first.to_u64()+i*8)*4+1]==after { drawn=true } }
+    assert drawn
+}
+
+test "a focused row that scrolls out of the window has the focus when it is back" {
+    let .Some(p)=windowed(SPACED,300) else { assert false; return }
+    let ui=move p.quick
+    let _=ui.press(480.0,300.0)
+    let _=ui.release(480.0,300.0)
+    ui.update(Model {},480.0,300.0,0.016)
+    let name=ui.pages[0].doc.text_content(ui.pages[0].focus)
+    assert name.contains("Vial")
+    for up in [false,true] {
+        for _ in 0..40 { assert ui.wheel(480.0,300.0,up); ui.update(Model {},480.0,300.0,0.016) }
+        assert ui.pages[0].focus.is_none()==!up
+    }
+    assert ui.pages[0].doc.text_content(ui.pages[0].focus)==name
+    // Leaving the list for good is another matter.
+    for _ in 0..40 { let _=ui.wheel(480.0,300.0,false); ui.update(Model {},480.0,300.0,0.016) }
+    assert ui.press(5.0,5.0).is_none()
+    for _ in 0..40 { let _=ui.wheel(480.0,300.0,true); ui.update(Model {},480.0,300.0,0.016) }
+    assert ui.pages[0].focus.is_none()
 }

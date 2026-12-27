@@ -8,12 +8,12 @@ Expect other hardware to be slower. The pages are the [examples](../examples).
 
 | Page | Idle frame | One value changed | p99 | Style | Layout | Display list | Instances | Commands | Atlas |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| rpg 1080p | 0.024 | 26.3 | 35.5 | 13.7 | 5.5 | 6.9 | 105 | 14 KB | 80 KB |
-| rpg 4K | 0.028 | 26.4 | 37.4 | 13.7 | 5.5 | 6.9 | 105 | 14 KB | 80 KB |
-| shop 1080p | 0.040 | 28.4 | 39.1 | 7.0 | 10.3 | 10.8 | 174 | 22 KB | 31 KB |
-| shop 4K | 0.047 | 28.4 | 36.7 | 7.0 | 10.1 | 11.0 | 174 | 22 KB | 31 KB |
-| vitals 1080p | 0.007 | 18.9 | 25.5 | 5.8 | 8.1 | 4.8 | 60 | 11 KB | 66 KB |
-| vitals 4K | 0.006 | 18.9 | 30.2 | 5.9 | 8.2 | 4.7 | 60 | 11 KB | 66 KB |
+| rpg 1080p | 0.023 | 25.2 | 42.6 | 13.8 | 5.8 | 5.8 | 105 | 14 KB | 80 KB |
+| rpg 4K | 0.025 | 25.4 | 46.6 | 14.4 | 6.0 | 5.9 | 105 | 14 KB | 80 KB |
+| shop 1080p | 0.056 | 27.2 | 42.2 | 7.0 | 10.7 | 9.4 | 174 | 22 KB | 31 KB |
+| shop 4K | 0.067 | 27.4 | 36.8 | 7.0 | 10.7 | 9.3 | 174 | 22 KB | 31 KB |
+| vitals 1080p | 0.006 | 18.8 | 31.6 | 5.9 | 8.6 | 4.0 | 60 | 11 KB | 66 KB |
+| vitals 4K | 0.006 | 18.6 | 28.4 | 5.8 | 8.5 | 3.9 | 60 | 11 KB | 66 KB |
 
 - **Idle frame**: `ui.update` when no value changed. In `vitals` the heart keeps beating, because the shader moves it.
   Over 100,000 idle frames for each page, the display list was never rebuilt and the page needed no allocation.
@@ -27,26 +27,28 @@ Expect other hardware to be slower. The pages are the [examples](../examples).
 
 | Rows in the list | Idle frame | One value changed | p99 | Style | Layout | Display list | Instances |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 10 | 0.040 | 29.4 | 38.2 | 6.9 | 10.7 | 11.4 | 174 |
-| 100 | 0.060 | 84.8 | 253 | 10.8 | 43.0 | 40.6 | 174 |
-| 1000 | 0.433 | 664 | 1,073 | 26.8 | 351 | 327 | 174 |
+| 10 | 0.042 | 28.3 | 41.6 | 7.0 | 11.3 | 9.7 | 174 |
+| 100 | 0.060 | 69.1 | 99.9 | 8.9 | 40.4 | 20.4 | 174 |
+| 1000 | 0.416 | 519 | 745 | 21.0 | 350 | 156 | 174 |
 
 Rows out of sight are not drawn, so the GPU does the same work for 10 rows as for 1000. The CPU still visits every box,
 unless the list has `data-virtual`. Then only rows near the view exist ("windowed" below). Medians of what a player does:
 
 | Action | 10 rows | 100 rows | 1000 rows | 1000, windowed | 100,000, windowed |
 |---|---:|---:|---:|---:|---:|
-| Change a value outside the list | 28.8 | 78.7 | 630 | 27.8 | 28.4 |
-| Move the pointer to another row | 30.6 | 59.5 | 368 | 29.9 | 30.4 |
-| Scroll by one row | 21.6 | 64.2 | 375 | 35.4 | 35.6 |
-| Select another row | 31.3 | 197 | 1,956 | 46.4 | 46.9 |
-| Type a letter | 145 | 839 | 7,089 | 167 | 343 |
-| Change one row | 32.2 | 88.6 | 739 | 82.3 | 6,046 |
+| Change a value outside the list | 27.7 | 65.0 | 514 | 29.0 | 27.8 |
+| Move the pointer to another row | 28.6 | 45.9 | 252 | 28.8 | 29.2 |
+| Scroll by one row | 20.0 | 50.5 | 259 | 33.8 | 33.9 |
+| Select another row | 29.3 | 173 | 1,706 | 45.4 | 44.9 |
+| Change one row | 28.8 | 69.4 | 531 | 43.0 | 2,283 |
+| Change one row by its number | 29.8 | 68.2 | 512 | 29.2 | 59.8 |
+| Type a letter | 101 | 589 | 5,254 | 131 | 1,325 |
 
 - **Select another row** marks every row with that key, a tenth of them here. In a window, those in view.
-- **Type a letter** filters: it reads every row, and an ordinary list then hides or shows each.
 - **Change one row** is `ui.list` with one new number. It compares all rows with the old ones, which is most of the time
-  for 100,000. In version 0.2.0 it took a reload, 2.5 ms for 10 rows and 11 ms for 1000.
+  for 100,000. **By its number** is `ui.list_row`, which does not.
+- **Type a letter** filters. An ordinary list hides or shows each row. A window reads the text of every row for the first
+  letter, about 20 ms for 100,000, and remembers it: later letters are the median here.
 
 `hematite/lockstep_tests.blood` compares partial updates with full ones after random actions. They have to be the same
 bit for bit.
@@ -55,12 +57,12 @@ bit for bit.
 
 | Page | Software, one value changed | p99 | Of that, painting |
 |---|---:|---:|---:|
-| rpg 1080p | 2,959 | 4,207 | 2,675 |
-| rpg 4K | 6,347 | 11,879 | 6,541 |
-| shop 1080p | 7,895 | 13,785 | 8,416 |
-| shop 4K | 10,182 | 12,618 | 9,656 |
-| vitals 1080p | 3,313 | 4,509 | 2,946 |
-| vitals 4K | 5,819 | 9,504 | 5,871 |
+| rpg 1080p | 2,988 | 4,099 | 2,613 |
+| rpg 4K | 6,246 | 10,806 | 6,028 |
+| shop 1080p | 7,634 | 7,999 | 7,231 |
+| shop 4K | 7,723 | 10,067 | 7,469 |
+| vitals 1080p | 2,545 | 3,953 | 2,371 |
+| vitals 4K | 5,819 | 10,470 | 5,841 |
 
 The software painter draws the whole changed area again, so it suits tools, tests and pages that rarely move.
 

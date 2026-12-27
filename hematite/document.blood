@@ -58,6 +58,8 @@ struct Page {
     was: Vec<u32> = []
     was_pseudos: Map<(u32,css.Pseudo),u32> = Map.new()
     was_epoch: u64 = 0
+    /// Nodes that can be targets: buttons, nav and what has an attribute for input.
+    controls: Set<u32> = Set.new()
     /// Elements with data-key outside of lists.
     keyed: Vec<base.NodeId> = []
     /// Nodes whose animations start again at the next update.
@@ -228,6 +230,18 @@ priv fn unbalanced(rules: str) -> str {
     "$line:$col: $error"
 }
 
+/// Whether the pointer or the keyboard can do something with an element. These attributes never
+/// come or go, only their values change.
+priv fn control(d: dom.Document, n: base.NodeId) -> bool {
+    let el = d.at(n)
+    if !(el.kind is .Element) { return false }
+    if el.name == base.atom.NAV || el.name == base.atom.BUTTON { return true }
+    for a in el.attrs {
+        match d.atoms.text(a.name) { "data-key" | "data-block" | "data-toggle" | "data-event" | "data-edit" => return true, _ => {} }
+    }
+    false
+}
+
 priv fn compile(markup: str, rules: str, width: u32, height: u32) -> Option<Page> {
     compile_lists(markup,rules,width,height,[])
 }
@@ -297,10 +311,12 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
     // From here on every change is logged, so that only what it touches is done again.
     doc.log_mutations = true
     doc.changes.clear()
+    let controls: Set<u32> = Set.new()
+    for i in 0..doc.nodes.len() { if control(doc,base.NodeId { ix:i.to_u32() }) { controls.insert(i.to_u32()) } }
     let body = doc.find(doc.root,base.atom.BODY)
     let gpu = attr(doc,body,"data-render")=="gpu"
     .Some(Page { gpu,doc:move doc, engine:move engine, styles:move styles, viewport, selected,
-        bindings:move bindings, lists:move rows, ports:move ports, filtered:move filtered, keyed:move keyed, anchors:move anchors, images:paint.Images.new(), replaced:Map.new(), cache:paint.Cache.new() })
+        bindings:move bindings, lists:move rows, ports:move ports, filtered:move filtered, controls:move controls, keyed:move keyed, anchors:move anchors, images:paint.Images.new(), replaced:Map.new(), cache:paint.Cache.new() })
 }
 
 priv fn unchanged(p: Page, markup: str, rules: str, w:u32, h:u32) -> bool needs { std.sys.Fs } {
@@ -382,26 +398,6 @@ priv fn hover(mut d: dom.Document, from: base.NodeId, to: base.NodeId) {
     }
 }
 
-priv fn clipped(tree: layout.Tree, st: css.Styles, parent: u32, box: base.Rect, viewport: base.Rect) -> base.Rect {
-    let rect = box.intersect(viewport)
-    let at = parent
-    while at != layout.NONE && !rect.is_empty() {
-        let b = tree.boxes[at]
-        if b.style < st.pool.len() {
-            let s = st.pool[b.style]
-            if !(s.overflow_x is .Visible) || !(s.overflow_y is .Visible) {
-                let r = paint.transformed_bounds(tree,st,at)
-                let clip = r
-                if s.overflow_x is .Visible { clip.x = rect.x; clip.w = rect.w }
-                if s.overflow_y is .Visible { clip.y = rect.y; clip.h = rect.h }
-                rect = rect.intersect(clip)
-            }
-        }
-        at = b.parent
-    }
-    rect
-}
-
 /// Boxes in document order, which is paint order. In the arena a wrapper can follow what it
 /// wraps, and partial layout appends.
 priv fn paint_order(t: layout.Tree, mut out: Vec<u32>) {
@@ -417,32 +413,49 @@ priv fn paint_order(t: layout.Tree, mut out: Vec<u32>) {
     }
 }
 
-/// What every box needs from its ancestors, found once for each parent.
-struct Around {
-    /// For the children of a box: the clip in page pixels, with transforms.
-    clips: Vec<Option<base.Rect>>
-    /// A box or one of its ancestors has a transform.
-    turned: Vec<bool>
+/// Where a box is, and what its ancestors do to it.
+@derive(Copy)
+struct Spot {
+    /// Border box on the page, before transforms.
+    rect: base.Rect = base.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    /// What clips it, with transforms.
+    clip: base.Rect = base.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    /// It or an ancestor has a transform.
+    turned: bool = false
 }
 
-priv fn around(t: layout.Tree, st: css.Styles, order: Vec<u32>) -> Around {
-    let turned: Vec<bool> = Vec.filled(t.boxes.len(),false)
+/// One walk from the outside in: every box finds its container done.
+priv fn survey(t: layout.Tree, st: css.Styles, order: Vec<u32>, viewport: base.Rect) -> Vec<Spot> {
+    let out: Vec<Spot> = Vec.filled(t.boxes.len(),Spot {})
     for i in order {
         let b = t.boxes[i]
-        turned[i] = b.parent != layout.NONE && turned[b.parent] || b.style < st.pool.len() && !st.pool[b.style].transform.is_empty()
+        let s = Spot { rect:base.Rect { x:b.x,y:b.y,w:b.w,h:b.h },clip:viewport }
+        if b.origin != layout.NONE {
+            let o = out[b.origin].rect
+            s.rect.x += o.x-t.boxes[b.origin].scroll_x
+            s.rect.y += o.y-t.boxes[b.origin].scroll_y
+        }
+        if b.parent != layout.NONE {
+            let up = t.boxes[b.parent]
+            s.turned = out[b.parent].turned
+            s.clip = out[b.parent].clip
+            if up.style < st.pool.len() {
+                let c = st.pool[up.style]
+                if !(c.overflow_x is .Visible) || !(c.overflow_y is .Visible) {
+                    let r = if s.turned { paint.transformed_bounds(t,st,b.parent) } else { out[b.parent].rect }
+                    if c.overflow_x is .Visible { r.x = s.clip.x; r.w = s.clip.w }
+                    if c.overflow_y is .Visible { r.y = s.clip.y; r.h = s.clip.h }
+                    s.clip = s.clip.intersect(r)
+                }
+            }
+        }
+        if b.style < st.pool.len() && !st.pool[b.style].transform.is_empty() { s.turned = true }
+        out[i] = s
     }
-    Around { clips:Vec.filled(t.boxes.len(),.None),turned:move turned }
+    out
 }
 
-priv fn clip_in(mut a: Around, t: layout.Tree, st: css.Styles, parent: u32, viewport: base.Rect) -> base.Rect {
-    if parent == layout.NONE { return viewport }
-    if a.clips[parent] is .Some(r) { return r }
-    let r = clipped(t,st,parent,viewport,viewport)
-    a.clips[parent] = .Some(r)
-    r
-}
-
-priv fn bounds(mut p: Page, tree: layout.Tree, mut near: Around, mut header: Vec<f32>) -> base.Rect {
+priv fn bounds(mut p: Page, tree: layout.Tree, spots: Vec<Spot>, mut header: Vec<f32>) -> base.Rect {
     let viewport = base.Rect { x:0.0,y:0.0,w:p.viewport.w,h:p.viewport.h }
     let area = base.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
     p.targets.clear()
@@ -458,6 +471,8 @@ priv fn bounds(mut p: Page, tree: layout.Tree, mut near: Around, mut header: Vec
         let b = tree.boxes[i]
         let n = b.node
         if n.is_none() || b.style >= p.styles.pool.len() { continue }
+        // The shader finds its own way: only controls matter.
+        if p.gpu && !p.controls.contains(n.ix) { continue }
         let el = p.doc.at(n)
         let style = p.styles.pool[b.style]
         let font = p.styles.texts[style.text]
@@ -466,7 +481,7 @@ priv fn bounds(mut p: Page, tree: layout.Tree, mut near: Around, mut header: Vec
             if style.background.a > 0 { area = viewport }
             continue
         }
-        let r = if near.turned[i] { paint.transformed_bounds(tree,p.styles,i) } else { tree.page_rect(i) }
+        let r = if spots[i].turned { paint.transformed_bounds(tree,p.styles,i) } else { spots[i].rect }
         if r.is_empty() { continue }
         area = area.union(r)
         for shadow in style.box_shadows {
@@ -484,10 +499,10 @@ priv fn bounds(mut p: Page, tree: layout.Tree, mut near: Around, mut header: Vec
         if !font.pointer_events { continue }
         let key = action(p.doc,n)
         if key.is_some() || el.name == base.atom.NAV || el.name == base.atom.BUTTON || p.doc.has_attr(n,block) || p.doc.has_attr(n,toggle) || p.doc.has_attr(n,event) || !(p.doc.attr(n,edit) ?? "").is_empty() {
-            let clip = clip_in(mut near,tree,p.styles,b.parent,viewport)
+            let clip = spots[i].clip
             let rect = r.intersect(clip)
             if rect.is_empty() && !p.doc.has_attr(n,drag) { continue }
-            p.targets.push(Target { node:n,rect,box:i.to_u64(),local:if near.turned[i] { tree.page_rect(i) } else { r },clip,key:if p.doc.has_attr(n,base.atom.DISABLED) { 0 } else { key ?? 0 },z:style.z_index ?? 0 })
+            p.targets.push(Target { node:n,rect,box:i.to_u64(),local:spots[i].rect,clip,key:if p.doc.has_attr(n,base.atom.DISABLED) { 0 } else { key ?? 0 },z:style.z_index ?? 0 })
         }
     }
     p.targets.sort_by { a,b => if a.z < b.z { Ordering.Less } else if a.z > b.z { Ordering.Greater } else { Ordering.Equal } }
@@ -565,16 +580,16 @@ pub fn Ui.update(mut ui: Ui, model: Model, x: f32, y: f32, dt: f64) {
         page.retained.push(move tree)
         tree=arrange(mut page,mut ui.fonts,ui.whole,true)
     }
-    let near = around(tree,page.styles,page.order)
+    let spots = survey(tree,page.styles,page.order,base.Rect { x:0.0,y:0.0,w:page.viewport.w,h:page.viewport.h })
     ui.layouts+=1
     let laid=if ui.profile { std.perf.now_ns() } else { 0 }
-    let clip = bounds(mut page,tree,mut near,mut ui.header)
+    let clip = bounds(mut page,tree,spots,mut ui.header)
     ui.draws=0
     ui.plot_end=0
     ui.first=0
     if page.gpu {
         ui.pixels.clear()
-        ui.first=build_list(mut page,tree,mut near,mut ui.fonts,mut ui.atlas,mut ui.header)
+        ui.first=build_list(mut page,tree,spots,mut ui.fonts,mut ui.atlas,mut ui.header)
         for plot in page.plots { if plot.offset!=0 { ui.plot_end=std.num.max(ui.plot_end,plot.offset+4+plot.values.len()) } }
         ui.draws=((ui.header.len()/4-ui.first.to_u64())/8).to_u32()
     } else if clip.is_empty() { ui.pixels.clear() }

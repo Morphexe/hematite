@@ -22,6 +22,8 @@ also use `{{coins}}` and `data-if`.
 made by dragging goes. If the row's template has images, fonts, styles, `data-use`, `data-each` or `data-world`,
 `ui.lists_changed` becomes true instead: call `reload`, which starts the page afresh.
 
+`ui.list_row("goods",2,item)` replaces the third row and does not look at the others, for lists too long to compare.
+
 For long lists add `data-virtual` to the element with `data-each` and `data-scroll`:
 
 ```html

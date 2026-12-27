@@ -36,6 +36,8 @@ priv fn expand(mut d: dom.Document) -> bool {
 }
 
 priv fn focus(mut p: Page, n: base.NodeId) {
+    // While a list places its rows it is not among these.
+    for list in mut p.lists { list.lost = .None }
     if p.focus == n { return }
     if p.focus.is_some() { mark(mut p.doc,p.focus,dom.F_FOCUS,false) }
     p.focus = n

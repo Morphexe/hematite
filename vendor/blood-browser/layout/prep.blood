@@ -150,7 +150,7 @@ priv fn prepare_box(mut c: Ctx, mut p: Prep, doc: dom.Document, s: css.Styles, m
     }
 }
 
-priv fn std.f32.round_half(x: f32) -> f32 { (x + 0.5).floor() }
+priv fn round_half(x: f32) -> f32 { (x + 0.5).floor() }
 
 priv fn same_font(a: css.TextStyle, b: css.TextStyle) -> bool {
     a.zoom == b.zoom && a.size == b.size && a.weight == b.weight && a.slant == b.slant && a.stretch == b.stretch &&
@@ -206,10 +206,10 @@ pub fn Ctx.ready_from(mut c:Ctx,mut db:fonts.FontDb,i:u32,t:css.TextStyle) {
         m.descent = tall.descent
         m.line_gap = tall.line_gap
     }
-    let ascent = sane(m.ascent).round_half()
-    let descent = sane(m.descent).round_half()
+    let ascent = round_half(sane(m.ascent))
+    let descent = round_half(sane(m.descent))
     let gap = fmax(sane(m.line_gap), 0.0)
-    let normal = ascent + descent + gap.round_half()
+    let normal = ascent + descent + round_half(gap)
     if vertical_mode(t.writing_mode) && !(t.orientation is .Sideways) {
         // Vertical text hangs from the middle of its line, not from a baseline.
         let height = ascent + descent

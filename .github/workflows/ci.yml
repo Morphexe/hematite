@@ -37,7 +37,7 @@ jobs:
       - name: Install Clang and shader tools
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld glslc spirv-tools >/dev/null
-      - run: blood --version
+      - run: blood --version && blood pkg fetch
       - run: blood test --release --timeout=75 hematite
       - name: Run the minimal example
         run: mkdir -p build && blood run minimal.main

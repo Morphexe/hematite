@@ -391,7 +391,7 @@ priv fn enter(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, repl
                 // need the normal flow wrapping used by ordinary containers.
                 c.fix_generated_children(inner)
             }
-            b.counters.truncate_scope(mark,b.level + 1)
+            truncate_scope(mut b.counters,mark,b.level + 1)
             return
         }
         let l: view LStyle = c.ls[ls]
@@ -531,7 +531,7 @@ priv fn leave(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, f: F
         if f.el.is_some() && doc.attr(f.el, base.atom.CONTENTEDITABLE) is .Some(v) { if v != "false" { open_line(mut c, f.made) } }
         c.fix_children(f.made)
     }
-    if f.el.is_some() { b.counters.truncate_scope(f.counters,b.level) }
+    if f.el.is_some() { truncate_scope(mut b.counters,f.counters,b.level) }
 }
 
 /// An editable block that shows nothing still has a line, for the caret.
@@ -552,7 +552,7 @@ priv fn open_line(mut c: Ctx, x: u32) {
 
 /// Counters made inside an element end with it, but one reset on the element itself stays for its
 /// following siblings: they were recorded with the element's own level.
-priv fn std.Vec.truncate_scope(mut v: Vec<Counter>, from: u64, level:u64) {
+priv fn truncate_scope(mut v: Vec<Counter>, from: u64, level:u64) {
     if v.len() <= from { return }
     let keep = from
     while keep < v.len() && v[keep].level < level { keep += 1 }
@@ -747,7 +747,7 @@ priv fn count_to(mut b: Builder, doc: dom.Document, s: css.Styles, at: base.Node
         if at == n && p == which { return true }
     }
     b.level -= 1
-    b.counters.truncate_scope(mark, b.level + 1)
+    truncate_scope(mut b.counters,mark, b.level + 1)
     false
 }
 

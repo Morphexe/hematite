@@ -17,9 +17,11 @@ If you ship a game with Hematite, ship these notices with it.
 `vendor/blood-browser/THIRD-PARTY.md` is upstream's own list for the whole browser. It also names
 parts that are not included here.
 
-What Hematite changed in the vendored packages is one commit, right after the one that adds them
-unmodified. It reads private CSS fields through accessors, for Blood 0.0.23, and exports
-`css.transform_ops` and `paint.glyph_mask`. Upstream's separate test files are left out.
+The first commit of this repository adds the vendored packages unmodified, so
+`git diff 3c2a638 -- vendor` shows every change Hematite made: private CSS fields are read through accessors, for
+Blood 0.0.23; `css.transform_ops` and `paint.glyph_mask` are exported; and two helpers that extended `std` types in
+`layout` are plain functions, because Blood refuses such extensions in packages that a project downloads.
+Upstream's separate test files are left out.
 
 The scenes, icons and interfaces in `examples/` were made for this repository and are under its MIT license.
 

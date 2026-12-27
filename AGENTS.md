@@ -1,7 +1,7 @@
 # Replaying and testing a page
 
 `replay.py` loads a page without a window, performs steps, and prints one JSON object. It needs Python 3.10 and Blood
-0.0.23 on `PATH`, or in `BLOOD`. The first run builds the tool.
+0.0.23 on `PATH`, or in `BLOOD`. Run `blood pkg fetch` once after cloning; the first replay builds the tool.
 
 ```sh
 python replay.py --describe
@@ -40,6 +40,7 @@ The page is `index.html` and `style.css` beside the case, or in `--ui`.
 ## Working on Hematite
 
 ```sh
+blood pkg fetch   # once after cloning
 blood test --release hematite
 for name in rpg shop vitals; do python replay.py examples/$name/case.json; done
 ```

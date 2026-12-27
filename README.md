@@ -64,6 +64,7 @@ ui.update(hematite.Model {},mouse_x,mouse_y,seconds)
 
 ```sh
 git clone https://github.com/Morphexe/hematite && cd hematite
+blood pkg fetch
 blood test hematite
 python replay.py examples/shop/case.json        # prints a JSON report
 

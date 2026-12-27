@@ -1,6 +1,6 @@
 # Benchmarks
 
-Times are microseconds. A frame at 60 Hz has 16,667. Measured on 27 December 2026 with the version after Hematite 0.1.0 and Blood 0.0.23,
+Times are microseconds. A frame at 60 Hz has 16,667. Measured on 27 December 2026 with Hematite 0.2.0 and Blood 0.0.23,
 on a Ryzen 9 7950X and a GeForce RTX 4090 (driver 621.14) under Windows 11, with nothing else scheduled on the machine.
 Expect other hardware to be slower. The pages are the [examples](../examples).
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-27)
 
 - `hematite.run_case` runs a JSON case from a game's own tests.
 - The replay tool is Blood only: `blood run replay.main -- CASE.json` replaces `replay.py`.

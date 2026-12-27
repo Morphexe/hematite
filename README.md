@@ -21,7 +21,7 @@ These recordings are the [examples](examples) in this repository, drawn by its [
 - **Hot reload.** Edit the page while the game runs. A broken file keeps the last good one and says why.
 - **Tests without a window.** Click, type, drag and check the result from a [JSON file](AGENTS.md), also in `blood test`.
 
-Hematite is early (0.1): expect the API to change. It is developed on Windows, and CI also tests it on Linux.
+Hematite is early (0.2): expect the API to change. It is developed on Windows, and CI also tests it on Linux.
 
 ## Speed
 
@@ -42,7 +42,7 @@ with 1000 rows takes 0.7 ms. [Benchmarks](docs/benchmarks.md) has the method, th
 You need Blood 0.0.23 and Clang 16 or newer.
 
 ```sh
-blood pkg add github:Morphexe/hematite@v0.1.0 --path hematite --caps .Fs
+blood pkg add github:Morphexe/hematite@v0.2.0 --path hematite --caps .Fs
 ```
 
 `ui/index.html`:

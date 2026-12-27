@@ -147,3 +147,9 @@ priv fn plane_rotation(x: f32, y: f32, z: f32, degrees: f32) -> TransformOp {
         0.0,0.0,0.0,1.0
     ])
 }
+
+pub fn transform_ops(mut st: Styles, value: Val) -> Vec<TransformOp> {
+    let ops: Vec<TransformOp> = []
+    add_transform(mut st,mut ops,value,kw.TRANSFORM)
+    ops
+}

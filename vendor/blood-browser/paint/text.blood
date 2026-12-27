@@ -464,7 +464,7 @@ priv fn paint_words(mut p:Painter,mut db:fonts.FontDb,v:View,f:u32,l:u32,block:u
     let line_id = first_line_style(v.tree,v.css,block,l)
     if line_id < v.css.pool.len() {
         let st = v.css.pool[line_id]
-        if !inline_color(v,fr.box,block) && line_id < v.css.resolved.len() && v.css.resolved[line_id].props.get_view(css.prop.COLOR).is_some() {
+        if !inline_color(v,fr.box,block) && line_id < v.css.resolved.len() && v.css.resolved[line_id].fields().get_view(css.prop.COLOR).is_some() {
             color = v.css.texts[st.text].color
         }
         if st.background.a != 0 { p.c.fill_rect(rect(x,top,fr.w,fr.h),st.background) }
@@ -887,4 +887,13 @@ priv fn draw_label(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, text: s
     if sees(p,rect(x,y-run.size*0.35,run.width,0.001)) {
         p.c.ops.push(.Label(run.clone(),base.own(text),x,y,color))
     }
+}
+
+/// Export a fitted grayscale mask for a retained GPU glyph atlas.
+pub fn glyph_mask(mut cache: Cache, mut db: fonts.FontDb, run: fonts.Run, glyph: u32, sub: u32, color: base.Color) -> raster.Mask {
+    let level = contrast_level(color)
+    let how = sub | (level << 2) | (if run.synth_bold { 32 } else { 0 }) | (if run.synth_italic { 64 } else { 0 })
+    let key = GlyphKey { face:run.face.ix, glyph, size:std.f32.to_bits(run.size), how }
+    let slot = cache.glyphs.index.lookup(key) ?? add_glyph(mut cache.glyphs,mut db,key,run,run.size,sub,level)
+    cache.glyphs.masks[slot].clone()
 }

@@ -70,7 +70,7 @@ priv fn simple_glyph(d: [u8], r: Tab, n: u64, mut out: Contours) {
     let ends0 = out.ends.len()
     for i in 0..n {
         let e = off16(d, p + i * 2)
-        if e < last || e >= points { 
+        if e < last || e >= points {
             out.ends.truncate(ends0)
             return
         }

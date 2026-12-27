@@ -758,3 +758,6 @@ priv fn hints(d: dom.Document, n: base.NodeId, viewport: Media) -> Block {
     if d.is_element(n,base.atom.IMG) { source_hints(d,n,viewport,mut src) }
     if src == "" { Block {} } else { parse_declarations(src) }
 }
+
+pub fn Resolved.fields(r: Resolved) -> view Fields { r.props }
+pub fn Resolved.parent_id(r: Resolved) -> u32 { r.parent }

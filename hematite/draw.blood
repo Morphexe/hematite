@@ -221,7 +221,7 @@ priv fn build_list(mut p:Page,t:layout.Tree,mut near:Around,mut db:fonts.FontDb,
         let clip=clip_in(mut near,t,p.styles,b.parent,viewport)
         let brush=Brush { node:links[i],clip }
         let shows=!(cut && port.misses(r))
-        if b.node.is_some() && p.doc.at(b.node).kind is .Element && !r.is_empty() {
+        if (shows || !s.box_shadows.is_empty() || s.outline.width>0.0) && b.node.is_some() && p.doc.at(b.node).kind is .Element && !r.is_empty() {
             brush.radius=p.styles.resolve(s.radius[0].x,r.w)
             for sh in s.box_shadows {
                 if sh.inset { continue }

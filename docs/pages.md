@@ -13,9 +13,27 @@ other names. Image and font paths are relative to that folder and cannot leave i
 | `{{item.key}}`, `{{item.title}}`, `{{item.detail}}` | The fields of a row, inside that template |
 | `data-use="tool" data-key="1" data-label="Axe"` | Copies `<template id="tool">` once, filling `{{key}}` and `{{label}}` |
 
-Bound values are text: markup in them is never parsed. Text in a list row that looks like `{{name}}` does become a
-binding, so remove braces from names that players choose. Call `reload` after `list`; it rebuilds the document and
-resets focus, scrolling, toggles and drag order.
+Values are text: markup and `{{tokens}}` in them stay as they are, so names that players choose are safe. A row can
+also use `{{coins}}` and `data-if`.
+
+## Lists
+
+`ui.list("goods",rows)` changes rows in place at the next `update`. Scrolling, focus and the other rows stay; an order
+made by dragging goes. If the row's template has images, fonts, styles, `data-use`, `data-each` or `data-world`,
+`ui.lists_changed` becomes true instead: call `reload`, which starts the page afresh.
+
+For long lists add `data-virtual` to the element with `data-each` and `data-scroll`:
+
+```html
+<div class="list" data-each="goods" data-scroll data-virtual></div>
+```
+
+Then only rows near the view have elements, and updates cost the same for ten rows as for a hundred thousand. In return:
+
+- the template is one element, and all rows are equally high
+- space rows with margins, not `gap`
+- selectors that count, such as `:nth-child`, see only the rows that exist, and so does `inspect` in a case
+- Tab from outside the list goes to the rows in view
 
 Add `[hidden] { display: none !important; }` to your stylesheet if your elements set `display`.
 

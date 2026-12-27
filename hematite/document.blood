@@ -8,12 +8,6 @@ pub struct Model {
     pub toggles: u64 = 0
 }
 
-struct Binding {
-    node: base.NodeId
-    attr: base.Atom
-    template: str
-}
-
 struct Target {
     node: base.NodeId
     rect: base.Rect
@@ -50,8 +44,21 @@ struct Page {
     images: paint.Images
     replaced: Map<u32,layout.Replaced>
     cache: paint.Cache
-    bindings: Vec<Binding>
-    /// Elements with data-key.
+    /// Tokens outside of lists.
+    bindings: Vec<Slot>
+    lists: Vec<List>
+    /// Elements with data-scroll, and those with data-filter outside of lists.
+    ports: Vec<base.NodeId> = []
+    filtered: Vec<base.NodeId> = []
+    /// What was typed in each field, in lower case.
+    filters: Vec<(str,str)> = []
+    /// Nodes that take another role: their old look is no start for a transition.
+    born: Vec<base.NodeId> = []
+    /// Styles that the boxes were last made for.
+    was: Vec<u32> = []
+    was_pseudos: Map<(u32,css.Pseudo),u32> = Map.new()
+    was_epoch: u64 = 0
+    /// Elements with data-key outside of lists.
     keyed: Vec<base.NodeId> = []
     /// Nodes whose animations start again at the next update.
     restart: Vec<base.NodeId> = []
@@ -89,6 +96,8 @@ pub struct Ui {
     pub lists_changed:bool=false
     pub heap_allocs:u64=0
     fonts: fonts.FontDb = fonts.FontDb.new()
+    /// The files that fonts came from, unless the page brought its own.
+    fonts_from: Vec<str> = []
     pub header: Vec<f32> = []
     pub pixels: Vec<u8> = []
     pub version: u64 = 0
@@ -117,7 +126,10 @@ priv fn source(path: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn action(doc: dom.Document, n: base.NodeId) -> Option<u64> {
-    let value = doc.attr(n, doc.atoms.find("data-key")?)?
+    key_code(doc.attr(n, doc.atoms.find("data-key")?)?)
+}
+
+priv fn key_code(value: str) -> Option<u64> {
     if value.len() != 1 { return .None }
     let key = value.byte(0)
     if key >= '0' && key <= '9' || key >= 'A' && key <= 'Z' { return .Some(key.to_u64()) }
@@ -169,21 +181,30 @@ priv fn fill(template: str, values: Vec<(str,str)>) -> str {
 }
 
 priv fn bind(mut page: Page, model: Model, values: Vec<(str,str)>) {
-    for b in page.bindings {
-        let value = fill(b.template,values)
-        if b.attr == base.NO_ATOM {
-            if page.doc.at(b.node).text != value { page.doc.set_text(b.node,value) }
-        } else if page.doc.atoms.text(b.attr)=="data-if" { show(mut page.doc,b.node,condition(value)) }
-        else if (page.doc.attr(b.node,b.attr) ?? "")!=value { page.doc.set_attr(b.node,b.attr,value) }
-    }
-    for n in page.keyed {
-        let .Some(k) = action(page.doc,n) else { continue }
-        let on = k == model.key || k >= 'A' && model.toggles & (1u64 << (k - 'A')) != 0
-        if on && !page.doc.has_attr(n,page.selected) { page.doc.set_attr(n,page.selected,"") }
-        if !on && page.doc.has_attr(n,page.selected) { page.doc.remove_attr(n,page.selected,.None) }
-    }
+    for b in page.bindings { put(mut page.doc,b,fill(b.template,values)) }
+    let chosen = page.fresh || page.model != model
     page.model = model
     page.rebind = false
+    if chosen { choose(mut page,page.keyed,model) }
+    let lists = std.mem.replace(mut page.lists,[])
+    for list in lists {
+        if !list.shared && !chosen { continue }
+        for row in list.rows {
+            if list.shared { fill_row(mut page.doc,row,values,true) }
+            if chosen { choose(mut page,row.keys,model) }
+        }
+    }
+    page.lists = move lists
+}
+
+/// Mark the elements whose action is selected.
+priv fn choose(mut page: Page, nodes: Vec<base.NodeId>, model: Model) {
+    for n in nodes {
+        let .Some(k) = action(page.doc,n) else { continue }
+        let on = k == model.key || k >= 'A' && model.toggles & (1u64 << (k - 'A')) != 0
+        if on == page.doc.has_attr(n,page.selected) { continue }
+        if on { page.doc.set_attr(n,page.selected,"") } else { page.doc.remove_attr(n,page.selected,.None) }
+    }
 }
 
 /// The place and kind of the first brace without a partner, or nothing.
@@ -217,11 +238,17 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
     let doc = if markup.contains("xmlns=\"http://www.w3.org/1999/xhtml\"") {
         (try html.parse_xml_checked(markup)).ok()?
     } else { html.parse_text(markup,html.Options { charset: "utf-8" }) }
-    if !each(mut doc,lists) || !expand(mut doc) { return .None }
+    let made: Set<u32> = Set.new()
+    let rows = each(mut doc,lists,mut made)?
+    if !expand(mut doc) { return .None }
+    let ports: Vec<base.NodeId> = []
+    let filtered: Vec<base.NodeId> = []
+    let port = doc.atoms.intern("data-scroll")
+    let filter = doc.atoms.intern("data-filter")
     let anchors: Vec<Anchor> = []
     let world = doc.atoms.intern("data-world")
     let sheets: Vec<css.Sheet> = []
-    let bindings: Vec<Binding> = []
+    let bindings: Vec<Slot> = []
     let keyed: Vec<base.NodeId> = []
     let content = false
     let key = doc.atoms.intern("data-key")
@@ -229,8 +256,10 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
         let n = base.NodeId { ix: i.to_u32() }
         if !doc.is_connected(n) { continue }
         let el = doc.at(n)
-        if el.kind is .Text && el.text.contains("{{") {
-            bindings.push(Binding { node:n, attr:base.NO_ATOM, template:el.text.clone() })
+        // Rows keep account of their own.
+        let own = made.contains(n.ix)
+        if el.kind is .Text && !own && has_token(el.text) {
+            bindings.push(Slot { node:n, attr:base.NO_ATOM, template:el.text.clone() })
         }
         if !(el.kind is .Element) { continue }
         if el.name == base.atom.STYLE { sheets.push(css.parse_sheet(doc.text_content(n),"")); continue }
@@ -246,10 +275,13 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
         }
         if doc.has_attr(n,key) {
             if action(doc,n).is_none() { return .None }
-            keyed.push(n)
+            if !own { keyed.push(n) }
         }
+        if doc.has_attr(n,port) { ports.push(n) }
+        if own { continue }
+        if doc.has_attr(n,filter) { filtered.push(n) }
         for a in el.attrs {
-            if a.value.contains("{{") { bindings.push(Binding { node:n, attr:a.name, template:a.value.clone() }) }
+            if has_token(a.value) { bindings.push(Slot { node:n, attr:a.name, template:a.value.clone() }) }
         }
     }
     if !content { return .None }
@@ -268,7 +300,7 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
     let body = doc.find(doc.root,base.atom.BODY)
     let gpu = attr(doc,body,"data-render")=="gpu"
     .Some(Page { gpu,doc:move doc, engine:move engine, styles:move styles, viewport, selected,
-        bindings:move bindings, keyed:move keyed, anchors:move anchors, images:paint.Images.new(), replaced:Map.new(), cache:paint.Cache.new() })
+        bindings:move bindings, lists:move rows, ports:move ports, filtered:move filtered, keyed:move keyed, anchors:move anchors, images:paint.Images.new(), replaced:Map.new(), cache:paint.Cache.new() })
 }
 
 priv fn unchanged(p: Page, markup: str, rules: str, w:u32, h:u32) -> bool needs { std.sys.Fs } {
@@ -471,6 +503,37 @@ priv fn bounds(mut p: Page, tree: layout.Tree, mut near: Around, mut header: Vec
     base.Rect { x,y,w:header[2],h:header[3] }
 }
 
+/// Styles for the document as it is now.
+priv fn refresh(mut p: Page, whole: bool) {
+    restyle(mut p,!p.gpu || whole)
+    animate(mut p)
+}
+
+/// The software painter animates through styles, the shader by itself.
+priv fn animate(mut p: Page) {
+    p.playing = false
+    if p.gpu || p.tracks.is_empty() { return }
+    p.playing = sample(mut p.engine,p.tracks,p.clock)
+    p.styles = p.engine.style_all(mut p.doc)
+}
+
+/// Lay out what changed, scroll, and list the boxes in paint order. Colours and the like need
+/// no layout at all.
+priv fn arrange(mut p: Page, mut db: fonts.FontDb, whole: bool, dirty: bool) -> layout.Tree {
+    let opts=layout.Options { viewport:p.viewport,retain:true }
+    let same=false
+    let tree=if (try p.retained.pop()).ok() is .Some(old) {
+        let part=dirty && p.gpu && !whole
+        same=part && p.touched.is_empty() && p.was_epoch==p.styles.epoch && !p.order.is_empty() && old.try_styles(p.doc,p.styles,p.was,p.was_pseudos)
+        if !same && !(part && old.try_restyle(p.doc,p.styles,mut db,p.replaced,opts,p.touched)) { old.relayout(p.doc,p.styles,mut db,p.replaced,opts) }
+        move old
+    } else { layout.run(p.doc,p.styles,mut db,p.replaced,opts) }
+    p.touched.clear()
+    scroll(mut p,mut tree)
+    if !same { paint_order(tree,mut p.order) }
+    tree
+}
+
 pub fn Ui.update(mut ui: Ui, model: Model, x: f32, y: f32, dt: f64) {
     if ui.pages.is_empty() { return }
     ui.pages[0].clock += dt
@@ -489,24 +552,19 @@ pub fn Ui.update(mut ui: Ui, model: Model, x: f32, y: f32, dt: f64) {
             tooltip(mut page,over)
             page.hover = over
         }
-        restyle(mut page,!page.gpu || ui.whole)
+        refresh(mut page,ui.whole)
         page.fresh = false
         page.changed = false
-    }
-    if !page.gpu && !page.tracks.is_empty() {
-        page.playing = sample(mut page.engine,page.tracks,page.clock)
-        page.styles = page.engine.style_all(mut page.doc)
-    } else { page.playing = false }
+    } else { animate(mut page) }
     let styled=if ui.profile { std.perf.now_ns() } else { 0 }
-    let opts=layout.Options { viewport:page.viewport,retain:true }
-    let tree=if (try page.retained.pop()).ok() is .Some(old) {
-        let part = dirty && page.gpu && !ui.whole && old.try_restyle(page.doc,page.styles,mut ui.fonts,page.replaced,opts,page.touched)
-        if !part { old.relayout(page.doc,page.styles,mut ui.fonts,page.replaced,opts) }
-        move old
-    } else { layout.run(page.doc,page.styles,mut ui.fonts,page.replaced,opts) }
-    page.touched.clear()
-    scroll(mut page,mut tree)
-    paint_order(tree,mut page.order)
+    let tree=arrange(mut page,mut ui.fonts,ui.whole,dirty)
+    // A windowed list may need other rows now, and those a layout. One more round tells it is settled.
+    for _ in 0..4 {
+        if !fit(mut page,tree,ui.lists,ui.values) { break }
+        refresh(mut page,ui.whole)
+        page.retained.push(move tree)
+        tree=arrange(mut page,mut ui.fonts,ui.whole,true)
+    }
     let near = around(tree,page.styles,page.order)
     ui.layouts+=1
     let laid=if ui.profile { std.perf.now_ns() } else { 0 }
@@ -564,14 +622,23 @@ pub fn Ui.reload(mut ui: Ui, w: u32, h: u32) -> bool needs { std.sys.Fs } {
         ui.error="$page_path: invalid document, template, data-key or data-world"
         return false
     }
-    let db=fonts.FontDb.new()
+    // The same system fonts and no others: keep what is known of them.
+    let keep=ui.fonts_from==ui.font_files && !markup.contains("<link")
+    let db=if keep { std.mem.replace(mut ui.fonts,fonts.FontDb.new()) } else { fonts.FontDb.new() }
     let missing=resources(mut next,mut db,ui.directory)
-    if !missing.is_empty() { ui.error="$page_path: $missing"; return false }
+    if !missing.is_empty() {
+        ui.error="$page_path: $missing"
+        if keep { ui.fonts=move db }
+        return false
+    }
     if ui.software { next.gpu=false }
     next.markup=move markup
     next.rules=move rules
-    for file in ui.font_files {
-        if (try std.sys.Fs.read(file)).ok() is .Some(bytes) { db.add_file(file,move bytes) }
+    if !keep {
+        for file in ui.font_files {
+            if (try std.sys.Fs.read(file)).ok() is .Some(bytes) { db.add_file(file,move bytes) }
+        }
+        ui.fonts_from=if next.markup.contains("<link") { [] } else { ui.font_files.clone() }
     }
     ui.epoch+=1
     ui.atlas=Atlas {}

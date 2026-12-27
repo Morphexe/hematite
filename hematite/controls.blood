@@ -1,62 +1,5 @@
+/// Editing, dragging, feedback and the inspector.
 namespace hematite
-
-@derive(Eq)
-pub struct Item { pub key:str, pub title:str, pub detail:str="" }
-struct Items { name:str, rows:Vec<Item> }
-
-/// List inputs are data, never HTML. A change invalidates template expansion,
-/// while scalar bindings and interaction only invalidate existing nodes.
-pub fn Ui.list(mut ui:Ui,name:str,move rows:Vec<Item>) {
-    for group in mut ui.lists {
-        if group.name==name {
-            if group.rows==rows { return }
-            group.rows=move rows
-            ui.lists_changed=true
-            return
-        }
-    }
-    ui.lists.push(Items { name:name.clone(),rows:move rows })
-    ui.lists_changed=true
-}
-
-priv fn each(mut d:dom.Document,lists:Vec<Items>) -> bool {
-    let .Some(a)=d.atoms.find("data-each") else { return true }
-    let root=d.root
-    let total=d.nodes.len()
-    for i in 0..total {
-        let host=base.NodeId { ix:i.to_u32() }
-        let .Some(token)=d.attr(host,a) else { continue }
-        let name=base.own(token)
-        let .Some(id)=d.atoms.find(name) else { return false }
-        let template=d.by_id(root,id)
-        if template.is_none() || d.at(template).content.is_none() { return false }
-        for group in lists {
-            if group.name!=name { continue }
-            for item in group.rows {
-                let child=d.at(d.at(template).content).first
-                while child.is_some() {
-                    let copy=d.clone_tree(child,root)
-                    let n=copy
-                    while n.is_some() {
-                        if d.at(n).kind is .Text { d.set_text(n,substitute(d.at(n).text,item)) }
-                        let attrs=d.at(n).attrs.clone()
-                        for value in attrs {
-                            if value.value.contains("{{") { d.set_attr(n,value.name,substitute(value.value,item)) }
-                        }
-                        n=d.next_in(n,copy)
-                    }
-                    d.append(host,copy)
-                    child=d.at(child).next
-                }
-            }
-        }
-    }
-    true
-}
-
-priv fn substitute(t:str,item:Item) -> str {
-    fill(t,[("{{item.key}}",item.key.clone()),("{{item.title}}",item.title.clone()),("{{item.detail}}",item.detail.clone())])
-}
 
 priv fn show(mut d:dom.Document,n:base.NodeId,visible:bool) {
     if visible && d.has_attr(n,base.atom.HIDDEN) { d.remove_attr(n,base.atom.HIDDEN,.None) }
@@ -110,56 +53,11 @@ pub fn Ui.character(mut ui:Ui,c:u32) {
     } else if c>=32 && c!=127 && c<=0x10ffff && !(c>=0xd800 && c<=0xdfff) { value.push_scalar(c) }
     let a=p.doc.atoms.intern("data-value")
     p.doc.set_attr(n,a,value)
-    let query=unorm.lower(value)
-    for i in 0..p.doc.nodes.len() {
-        let row=base.NodeId { ix:i.to_u32() }
-        if attr(p.doc,row,"data-filter")==field {
-            show(mut p.doc,row,unorm.lower(p.doc.text_content(row)).contains(query))
-        }
-    }
+    filter(mut p,field,unorm.lower(value),ui.lists)
     p.scroll=0.0
     p.changed=true
     ui.pages.push(move p)
     ui.set(field,value)
-}
-
-pub fn Ui.wheel(mut ui:Ui,x:f32,y:f32,up:bool) -> bool {
-    if ui.pages.is_empty() { return false }
-    let p=ui.pages[0]
-    let .Some(t)=target(p,ui.header,x,y) else { return false }
-    let .Some(port)=p.doc.atoms.find("data-scroll") else { return false }
-    let n=t.node
-    while n.is_some() {
-        if p.doc.has_attr(n,port) {
-            let step=t.rect.h
-            ui.pages[0].scroll=std.f32.max(0.0,p.scroll+if up { -step } else { step })
-            ui.pages[0].changed=true
-            return true
-        }
-        n=p.doc.at(n).parent
-    }
-    false
-}
-
-priv fn scroll(mut p:Page,mut t:layout.Tree) {
-    let .Some(a)=p.doc.atoms.find("data-scroll") else { return }
-    for i in 0..t.boxes.len() {
-        let n=t.boxes[i].node
-        if n.is_some() && p.doc.has_attr(n,a) && t.of_node[n.ix]==i.to_u32() {
-            if p.seek_focus && p.focus.is_some() && p.doc.is_inclusive_ancestor(n,p.focus) {
-                let row=t.of_node[p.focus.ix]
-                if row!=layout.NONE {
-                    let port=t.page_rect(i.to_u32())
-                    let item=t.page_rect(row)
-                    if item.y-port.y<p.scroll { p.scroll=item.y-port.y }
-                    else if item.bottom()-port.bottom()>p.scroll { p.scroll=item.bottom()-port.bottom() }
-                }
-            }
-            p.seek_focus=false
-            t.scroll_to(i.to_u32(),0.0,p.scroll)
-            p.scroll=t.boxes[i].scroll_y
-        }
-    }
 }
 
 pub fn Ui.release(mut ui:Ui,x:f32,y:f32) -> u64 {
@@ -175,8 +73,9 @@ pub fn Ui.release(mut ui:Ui,x:f32,y:f32) -> u64 {
         if t.node==from { key=activate(mut p,t) }
         else if p.doc.has_attr(t.node,drag) && p.doc.at(from).parent==p.doc.at(t.node).parent {
             let parent=p.doc.at(from).parent
-            let before=if p.doc.precedes(from,t.node) { p.doc.at(t.node).next } else { t.node }
-            p.doc.insert(parent,from,before)
+            let after=p.doc.precedes(from,t.node)
+            p.doc.insert(parent,from,if after { p.doc.at(t.node).next } else { t.node })
+            reordered(mut p,from,t.node,after,ui.lists)
             notice(mut p,ui.reorder_notice)
             p.events.push("reorder:${action(p.doc,from) ?? 0}:${action(p.doc,t.node) ?? 0}")
             focus(mut p,from)

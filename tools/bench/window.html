@@ -1,0 +1,15 @@
+<!doctype html>
+<body data-render="gpu">
+<template id="goods">
+    <button class="item" data-key="{{item.key}}" data-drag data-filter="query">
+        <span class="name">{{item.title}}</span><span class="cost">{{item.detail}}</span>
+    </button>
+</template>
+<section class="shop" data-block>
+    <header><h1>The Blood Bank</h1><span class="purse">{{coins}} drops</span></header>
+    <button class="search" data-edit="query"><span data-if="!{{query}}">Search the cellar...</span><span>{{query}}</span></button>
+    <div class="list" data-each="goods" data-virtual data-scroll data-block></div>
+    <footer><span>Selected: {{chosen}}</span><button class="buy" data-event="drink">Drink</button></footer>
+</section>
+<aside id="notice" hidden><span>Updated</span></aside>
+</body>

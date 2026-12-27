@@ -37,9 +37,7 @@ priv fn measure(folder: str, binding: str, width: u32, height: u32, count: u64, 
     for name in ["candles","hunter","frenzy","query"] { ui.set(name,"") }
     ui.set("state","Resting")
     ui.set("chosen","nothing")
-    let rows: Vec<hematite.Item> = []
-    for i in 0..count { rows.push(hematite.Item { key:"${i%10}",title:"Vial of blood, lot $i",detail:"${i*7%300}" }) }
-    ui.list("goods",move rows)
+    ui.list("goods",goods(count,0))
     if !ui.reload(width,height) { std.sys.Stdio.eprintln(ui.error); return .None }
     let model = hematite.Model { key:'1' }
     let frame = 1.0/60.0
@@ -86,6 +84,58 @@ priv fn measure(folder: str, binding: str, width: u32, height: u32, count: u64, 
         idle:at(idle,50),idle_allocs,idle_rebuilt:rebuilt,instances:ui.draws,commands:ui.header.len()*4,atlas:ui.atlas.bytes.len() })
 }
 
+/// Median and 99th percentile of what a player does to a list, in nanoseconds.
+priv fn actions(count: u64, window: bool) -> Option<Vec<(str,u64,u64)>> needs { std.sys.Fs, std.sys.Stdio } {
+    let ui = hematite.Ui { directory:"examples/shop" }
+    if window { ui.directory = "tools/bench"; ui.document = "window.html"; ui.stylesheet = "../../examples/shop/style.css" }
+    ui.set("coins","50")
+    ui.set("query","")
+    ui.set("chosen","nothing")
+    ui.list("goods",goods(count,0))
+    if !ui.reload(1920,1080) { std.sys.Stdio.eprintln(ui.error); return .None }
+    let model = hematite.Model { key:'1' }
+    let frame = 1.0/60.0
+    for _ in 0..120 { ui.update(model,960.0,300.0,frame) }
+    let out: Vec<(str,u64,u64)> = []
+    for name in ["Change a value outside the list","Move the pointer to another row","Scroll by one row","Select another row","Type a letter","Change one row"] {
+        let times: Vec<u64> = []
+        for i in 0u64..60 {
+            let y = if name == "Move the pointer to another row" { 200.0+(i%4).to_f32()*55.0 } else { 300.0 }
+            let t = std.perf.now_ns()
+            match name {
+                "Change a value outside the list" => ui.set("coins","${10+i%90}")
+                "Scroll by one row" => { let _ = ui.wheel(960.0,y,i%20 >= 10) }
+                "Select another row" => model.key = '1'+i%5
+                "Type a letter" => {
+                    if i == 0 {
+                        let _ = ui.press(960.0,125.0)
+                        let _ = ui.release(960.0,125.0)
+                    }
+                    ui.character(if i%2 == 0 { 55 } else { 8 })
+                }
+                "Change one row" => {
+                    let rows = goods(count,i+1)
+                    t = std.perf.now_ns()
+                    ui.list("goods",move rows)
+                    if ui.lists_changed { let _ = ui.reload(1920,1080) }
+                }
+                _ => {}
+            }
+            ui.update(model,960.0,y,frame)
+            times.push(std.perf.now_ns()-t)
+        }
+        times.sort()
+        out.push((name.clone(),at(times,50),at(times,99)))
+    }
+    .Some(move out)
+}
+
+priv fn goods(count: u64, turn: u64) -> Vec<hematite.Item> {
+    let rows: Vec<hematite.Item> = []
+    for i in 0..count { rows.push(hematite.Item { key:"${i%10}",title:"Vial of blood, lot $i",detail:if i == 2 { "${turn%100+100}" } else { "${i*7%300}" } }) }
+    rows
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let pages = [("rpg","health"),("shop","coins"),("vitals","rate")]
     let sizes = [("1080p",1920u32,1080u32),("4K",3840u32,2160u32)]
@@ -104,6 +154,17 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     for rows in [10u64,100,1000] {
         let .Some(s) = measure("examples/shop","coins",1920,1080,rows,false) else { return 1 }
         out.push("| $rows | ${us(s.idle)} | ${us(s.changed)} | ${us(s.changed_p99)} | ${us(s.style)} | ${us(s.layout)} | ${us(s.paint)} | ${s.instances} |\n")
+    }
+    out.push("\n| Action | 10 rows | 100 rows | 1000 rows | 1000, windowed | 100,000, windowed |\n|---|---:|---:|---:|---:|---:|\n")
+    let all: Vec<Vec<(str,u64,u64)>> = []
+    for size in [(10u64,false),(100,false),(1000,false),(1000,true),(100_000,true)] {
+        let .Some(list) = actions(size.0,size.1) else { return 1 }
+        all.push(move list)
+    }
+    for i in 0..all[0].len() {
+        out.push("| ${all[0][i].0} |")
+        for list in all { out.push(" ${us(list[i].1)} |") }
+        out.push("\n")
     }
     out.push("\n| Page | Software, one value changed | p99 | Of that, painting |\n|---|---:|---:|---:|\n")
     for page in pages {

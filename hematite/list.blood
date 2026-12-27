@@ -1,0 +1,478 @@
+/// Lists: rows made from a template, changed in place, filtered and scrolled. Page.lists
+/// belongs to the page; the items themselves stay in Ui.lists.
+namespace hematite
+
+@derive(Eq)
+pub struct Item { pub key:str, pub title:str, pub detail:str="" }
+struct Items { name:str, rows:Vec<Item> }
+
+/// Text or an attribute with tokens to fill in.
+struct Slot {
+    node:base.NodeId
+    /// NO_ATOM for text.
+    attr:base.Atom
+    template:str
+    /// In a row: it also names values from Ui.set.
+    shared:bool=false
+}
+
+struct Row {
+    /// Which item of the list this is.
+    id:u32
+    item:Item
+    tops:Vec<base.NodeId>
+    slots:Vec<Slot>
+    /// Elements with data-key.
+    keys:Vec<base.NodeId>
+}
+
+struct List {
+    name:str
+    host:base.NodeId
+    /// What each row is copied from.
+    content:base.NodeId
+    /// Rows can change without loading the page again.
+    live:bool
+    /// Rows name values from Ui.set as well.
+    shared:bool=false
+    /// Templates of data-key, and the text and field for data-filter.
+    keys:Vec<str>
+    text:str
+    field:str
+    /// In document order. Rows that went are kept for the next that come.
+    rows:Vec<Row> = []
+    spare:Vec<Row> = []
+    /// A drag has changed the order of the elements.
+    dragged:bool=false
+    /// data-virtual: only rows near the view have elements. The rest is space above and below.
+    window:bool=false
+    above:base.NodeId=base.NO_NODE
+    below:base.NodeId=base.NO_NODE
+    /// All items as dragged, and those of them that pass the filter.
+    order:Vec<u32> = []
+    shown:Vec<u32> = []
+    /// Place in shown of the first row, and the distance from one row to the next.
+    first:u64=0
+    pitch:f32=0.0
+    moved:bool=true
+}
+
+/// Rows kept beyond each edge of the view, so that most scrolling changes nothing.
+const MARGIN:u64=4
+
+/// Replace the rows of `data-each=name`. Values are data, never HTML. Rows change in place and
+/// keep scrolling and focus, except where a template has images, fonts, styles, data-use,
+/// data-each or data-world: then lists_changed asks for a reload.
+pub fn Ui.list(mut ui:Ui,name:str,move rows:Vec<Item>) {
+    let at=0u64
+    while at<ui.lists.len() && ui.lists[at].name!=name { at+=1 }
+    if at==ui.lists.len() { ui.lists.push(Items { name:name.clone(),rows:[] }) }
+    else if ui.lists[at].rows==rows { return }
+    let edit=between(ui.lists[at].rows,rows)
+    ui.lists[at].rows=move rows
+    let .Ok(page)=try ui.pages.pop() else { ui.lists_changed=true; return }
+    if !ui.lists_changed && !renew(mut page,ui.lists[at],edit,ui.values) { ui.lists_changed=true }
+    ui.pages.push(move page)
+}
+
+/// How rows changed: `head` at the start and `tail` at the end are the same as before.
+@derive(Copy)
+struct Edit { old:u64, now:u64, head:u64, tail:u64 }
+
+priv fn between(old:Vec<Item>,now:Vec<Item>) -> Edit {
+    let short=std.num.min(old.len(),now.len())
+    let e=Edit { old:old.len(),now:now.len(),head:0,tail:0 }
+    while e.head<short && old[e.head]==now[e.head] { e.head+=1 }
+    while e.tail<short-e.head && old[e.old-1-e.tail]==now[e.now-1-e.tail] { e.tail+=1 }
+    e
+}
+
+/// The place of the first row that is neither kept nor rewritten.
+priv fn Edit.both(e:Edit) -> u64 { std.num.min(e.old,e.now)-e.tail }
+
+priv fn tokens(item:Item) -> Vec<(str,str)> {
+    [("{{item.key}}",item.key.clone()),("{{item.title}}",item.title.clone()),("{{item.detail}}",item.detail.clone())]
+}
+
+priv fn put(mut d:dom.Document,s:Slot,value:str) {
+    if s.attr==base.NO_ATOM {
+        if d.at(s.node).text!=value { d.set_text(s.node,value) }
+    } else if d.atoms.text(s.attr)=="data-if" { show(mut d,s.node,condition(value)) }
+    else if (d.attr(s.node,s.attr) ?? "")!=value { d.set_attr(s.node,s.attr,value) }
+}
+
+priv fn fill_row(mut d:dom.Document,row:Row,values:Vec<(str,str)>,shared_only:bool) {
+    let own=tokens(row.item)
+    let all=if values.is_empty() { [] } else { own.clone() }
+    for v in values { all.push((v.0.clone(),v.1.clone())) }
+    for s in row.slots {
+        if s.shared { put(mut d,s,fill(s.template,if values.is_empty() { own } else { all })) }
+        else if !shared_only { put(mut d,s,fill(s.template,own)) }
+    }
+}
+
+priv fn blank() -> Vec<(str,str)> { tokens(Item { key:"",title:"" }) }
+
+priv fn has_token(text:str) -> bool { text.contains("{{") }
+
+priv fn make_row(mut d:dom.Document,content:base.NodeId,window:bool,id:u32,item:Item) -> Row {
+    let row=Row { id,item:Item { key:item.key.clone(),title:item.title.clone(),detail:item.detail.clone() },tops:[],slots:[],keys:[] }
+    let key=d.atoms.intern("data-key")
+    let root=d.root
+    let child=d.at(content).first
+    while child.is_some() {
+        // A windowed row is one element: no room for the space around it.
+        if window && !(d.at(child).kind is .Element) { child=d.at(child).next; continue }
+        let copy=d.clone_tree(child,root)
+        let n=copy
+        while n.is_some() {
+            let el=d.at(n)
+            if el.kind is .Text && has_token(el.text) {
+                row.slots.push(Slot { node:n,attr:base.NO_ATOM,template:el.text.clone(),shared:has_token(fill(el.text,blank())) })
+            }
+            for a in el.attrs {
+                if a.name==key { row.keys.push(n) }
+                if has_token(a.value) { row.slots.push(Slot { node:n,attr:a.name,template:a.value.clone(),shared:has_token(fill(a.value,blank())) }) }
+            }
+            n=d.next_in(n,copy)
+        }
+        row.tops.push(copy)
+        child=d.at(child).next
+    }
+    row
+}
+
+/// Rows for every data-each, before the page has styles. `made` receives their nodes.
+priv fn each(mut d:dom.Document,lists:Vec<Items>,mut made:Set<u32>) -> Option<Vec<List>> {
+    let out:Vec<List> = []
+    let .Some(a)=d.atoms.find("data-each") else { return .Some(move out) }
+    let virtual=d.atoms.intern("data-virtual")
+    let port=d.atoms.intern("data-scroll")
+    let filter=d.atoms.intern("data-filter")
+    let key=d.atoms.intern("data-key")
+    let fixed=[d.atoms.intern("data-use"),a,d.atoms.intern("data-world")]
+    let root=d.root
+    for i in 0..d.nodes.len() {
+        let host=base.NodeId { ix:i.to_u32() }
+        let .Some(token)=d.attr(host,a) else { continue }
+        let name=base.own(token)
+        let template=d.by_id(root,d.atoms.find(name)?)
+        if template.is_none() || d.at(template).content.is_none() { return .None }
+        let content=d.at(template).content
+        let list=List { name,host,content,live:true,keys:[],text:"",field:"" }
+        let n=content
+        let count=0u64
+        while n.is_some() {
+            let el=d.at(n)
+            if el.kind is .Text {
+                list.text.push(el.text)
+                if el.parent==content && !el.text.trim().is_empty() { count+=1 }
+                if has_token(fill(el.text,blank())) { list.shared=true }
+            }
+            for v in el.attrs { if has_token(fill(v.value,blank())) { list.shared=true } }
+            if el.kind is .Element {
+                if el.parent==content { count+=1 }
+                if el.name==base.atom.IMG || el.name==base.atom.LINK || el.name==base.atom.STYLE { list.live=false }
+                for at in fixed { if d.has_attr(n,at) { list.live=false } }
+                if d.attr(n,key) is .Some(v) { list.keys.push(base.own(v)) }
+                if el.parent==content && d.attr(n,filter) is .Some(v) { list.field=base.own(v) }
+            }
+            n=d.next_in(n,content)
+        }
+        list.window=list.live && count==1 && d.has_attr(host,virtual) && d.has_attr(host,port)
+        if list.window {
+            list.above=d.create_element("hematite-space")
+            list.below=d.create_element("hematite-space")
+            d.append(host,list.above)
+            d.append(host,list.below)
+        }
+        for group in lists {
+            if group.name!=list.name { continue }
+            for item in group.rows { if !valid(list,item) { return .None } }
+            for id in 0..group.rows.len().to_u32() {
+                if list.window { list.order.push(id); list.shown.push(id); continue }
+                let row=make_row(mut d,content,false,id,group.rows[id])
+                fill_row(mut d,row,[],false)
+                for top in row.tops {
+                    d.append(host,top)
+                    let m=top
+                    while m.is_some() { made.insert(m.ix); m=d.next_in(m,top) }
+                }
+                list.rows.push(move row)
+            }
+        }
+        out.push(move list)
+    }
+    .Some(move out)
+}
+
+priv fn valid(list:List,item:Item) -> bool {
+    for template in list.keys { if key_code(fill(template,tokens(item))).is_none() { return false } }
+    true
+}
+
+/// A row is about to go: nothing may point at it any more.
+priv fn let_go(mut p:Page,row:Row) {
+    for top in row.tops {
+        if p.focus.is_some() && p.doc.is_inclusive_ancestor(top,p.focus) { focus(mut p,base.NO_NODE) }
+        if p.hover.is_some() && p.doc.is_inclusive_ancestor(top,p.hover) { hover(mut p.doc,p.hover,base.NO_NODE); p.hover=base.NO_NODE }
+        if p.drag==top {
+            if p.doc.atoms.find("dragging") is .Some(a) { p.doc.remove_attr(top,a,.None) }
+            p.drag=base.NO_NODE
+        }
+        p.doc.remove(top)
+    }
+}
+
+/// A row for this item, not yet in the document. Used rows start afresh, without transitions.
+priv fn take_row(mut p:Page,mut list:List,id:u32,item:Item,values:Vec<(str,str)>) -> Row {
+    let row=if (try list.spare.pop()).ok() is .Some(old) {
+        for top in old.tops {
+            let n=top
+            while n.is_some() { p.born.push(n); n=p.doc.next_in(n,top) }
+        }
+        move old
+    } else { make_row(mut p.doc,list.content,list.window,id,item) }
+    row.id=id
+    row.item=Item { key:item.key.clone(),title:item.title.clone(),detail:item.detail.clone() }
+    fill_row(mut p.doc,row,values,false)
+    choose(mut p,row.keys,p.model)
+    row
+}
+
+/// New items for the lists of this name. False when only a reload can show them.
+priv fn renew(mut p:Page,items:Items,edit:Edit,values:Vec<(str,str)>) -> bool {
+    for list in p.lists {
+        if list.name!=items.name { continue }
+        if !list.live { return false }
+        for item in items.rows { if !valid(list,item) { return false } }
+    }
+    let lists=std.mem.replace(mut p.lists,[])
+    for list in mut lists {
+        if list.name!=items.name { continue }
+        p.changed=true
+        if list.window {
+            list.order=[i.to_u32() for i in 0..items.rows.len()]
+            let kept:Vec<Row> = []
+            for row in move std.mem.replace(mut list.rows,[]) {
+                let id=row.id.to_u64()
+                // Kept rows go with their items, and so does the focus.
+                if id>=edit.old-edit.tail { row.id=(id+edit.now-edit.old).to_u32() }
+                else if id>=edit.both() { let_go(mut p,row); list.spare.push(move row); continue }
+                else if id>=edit.head { reuse(mut p,mut row,row.id,items.rows[id],values) }
+                kept.push(move row)
+            }
+            list.rows=move kept
+            list.shown=sift(p,list,items.rows)
+            list.moved=true
+        } else { change_rows(mut p,mut list,items.rows,edit,values) }
+    }
+    p.lists=move lists
+    true
+}
+
+priv fn reuse(mut p:Page,mut row:Row,id:u32,item:Item,values:Vec<(str,str)>) {
+    row.id=id
+    row.item=Item { key:item.key.clone(),title:item.title.clone(),detail:item.detail.clone() }
+    fill_row(mut p.doc,row,values,false)
+    choose(mut p,row.keys,p.model)
+}
+
+/// Rows that are the same at the start and the end stay. What is between is rewritten,
+/// then added to or cut.
+priv fn change_rows(mut p:Page,mut list:List,items:Vec<Item>,edit:Edit,values:Vec<(str,str)>) {
+    if list.dragged {
+        for row in list.rows { for top in row.tops { p.doc.append(list.host,top) } }
+        list.dragged=false
+    }
+    let both=edit.both()
+    for i in edit.head..both {
+        reuse(mut p,mut list.rows[i],i.to_u32(),items[i],values)
+        pass(mut p,list,list.rows[i])
+    }
+    if edit.old==edit.now { return }
+    let rest:Vec<Row> = []
+    while list.rows.len()>edit.old-edit.tail { if (try list.rows.pop()).ok() is .Some(row) { rest.push(move row) } }
+    while list.rows.len()>both { if (try list.rows.pop()).ok() is .Some(row) { let_go(mut p,row); list.spare.push(move row) } }
+    let before=if rest.is_empty() || rest[rest.len()-1].tops.is_empty() { base.NO_NODE } else { rest[rest.len()-1].tops[0] }
+    for i in both..edit.now-edit.tail {
+        let row=take_row(mut p,mut list,i.to_u32(),items[i],values)
+        for top in row.tops { p.doc.insert(list.host,top,before) }
+        pass(mut p,list,row)
+        list.rows.push(move row)
+    }
+    while (try rest.pop()).ok() is .Some(row) {
+        row.id=list.rows.len().to_u32()
+        list.rows.push(move row)
+    }
+}
+
+priv fn query_of(p:Page,field:str) -> str {
+    for f in p.filters { if f.0==field { return f.1.clone() } }
+    ""
+}
+
+/// Show or hide a row of an ordinary list.
+priv fn pass(mut p:Page,list:List,row:Row) {
+    if list.field.is_empty() { return }
+    let query=query_of(p,list.field)
+    for top in row.tops {
+        if attr(p.doc,top,"data-filter")==list.field { show(mut p.doc,top,query.is_empty() || unorm.lower(p.doc.text_content(top)).contains(query)) }
+    }
+}
+
+/// The items of a windowed list that pass its filter.
+priv fn sift(p:Page,list:List,items:Vec<Item>) -> Vec<u32> {
+    let query=if list.field.is_empty() { "" } else { query_of(p,list.field) }
+    if query.is_empty() { return list.order.clone() }
+    [id for id in list.order if unorm.lower(fill(list.text,tokens(items[id]))).contains(query)]
+}
+
+/// The player changed an editable field: filter whatever names it.
+priv fn filter(mut p:Page,field:str,query:str,groups:Vec<Items>) {
+    p.filters.retain { f => f.0!=field }
+    p.filters.push((field.clone(),query.clone()))
+    let lists=std.mem.replace(mut p.lists,[])
+    for list in mut lists {
+        if list.field!=field { continue }
+        if list.window {
+            for group in groups { if group.name==list.name { list.shown=sift(p,list,group.rows) } }
+            list.moved=true
+        } else { for i in 0..list.rows.len() { pass(mut p,list,list.rows[i]) } }
+    }
+    p.lists=move lists
+    for n in p.filtered {
+        if attr(p.doc,n,"data-filter")==field { show(mut p.doc,n,unorm.lower(p.doc.text_content(n)).contains(query)) }
+    }
+}
+
+/// A drag put `from` beside `to`. Remember the order until new items come.
+priv fn reordered(mut p:Page,from:base.NodeId,to:base.NodeId,after:bool,groups:Vec<Items>) {
+    let host=p.doc.at(from).parent
+    let lists=std.mem.replace(mut p.lists,[])
+    for list in mut lists {
+        if list.host!=host { continue }
+        list.dragged=true
+        if !list.window { continue }
+        let a=std.u32.MAX
+        let b=std.u32.MAX
+        for i in 0..list.rows.len() {
+            if list.rows[i].tops[0]==from { a=list.rows[i].id }
+            if list.rows[i].tops[0]==to { b=list.rows[i].id }
+        }
+        if a==std.u32.MAX || b==std.u32.MAX { continue }
+        let order:Vec<u32> = []
+        for id in list.order {
+            if id==a { continue }
+            if id==b && !after { order.push(a) }
+            order.push(id)
+            if id==b && after { order.push(a) }
+        }
+        list.order=move order
+        for group in groups { if group.name==list.name { list.shown=sift(p,list,group.rows) } }
+        list.moved=true
+    }
+    p.lists=move lists
+}
+
+/// Give windowed lists the rows that are in view. True when elements changed, and layout has
+/// to run again.
+priv fn fit(mut p:Page,t:layout.Tree,groups:Vec<Items>,values:Vec<(str,str)>) -> bool {
+    let again=false
+    let lists=std.mem.replace(mut p.lists,[])
+    for list in mut lists {
+        if !list.window || list.host.ix>=t.of_node.len() || t.of_node[list.host.ix]==layout.NONE { continue }
+        let box=t.boxes[t.of_node[list.host.ix]]
+        if list.pitch==0.0 { list.pitch=measure(t,list) }
+        let total=list.shown.len()
+        let from=0u64
+        let to=std.num.min(8,total)
+        if list.pitch>0.0 {
+            from=std.num.min((p.scroll/list.pitch).to_u64(),total)
+            to=std.num.min(std.f32.ceil((p.scroll+box.h)/list.pitch).to_u64(),total)
+        }
+        let end=list.first+list.rows.len()
+        // One more on each side, for the keyboard to go to.
+        if !list.moved && (from>list.first || list.first==0) && (to<end || end==total) { continue }
+        from=if from>MARGIN { from-MARGIN } else { 0 }
+        to=std.num.min(to+MARGIN,total)
+        for group in groups { if group.name==list.name { place(mut p,mut list,from,to,group.rows,values) } }
+        // Before the rows have a size there is no telling how much space the others take.
+        let gaps=[(list.above,from),(list.below,total-to)]
+        for gap in gaps {
+            let style="display:block;flex:none;margin:0;padding:0;border:0;height:${gap.1.to_f32()*list.pitch}px"
+            if (p.doc.attr(gap.0,base.atom.STYLE) ?? "")!=style { p.doc.set_attr(gap.0,base.atom.STYLE,style) }
+        }
+        list.moved=list.pitch==0.0 && total>0
+        list.first=from
+        again=true
+    }
+    p.lists=move lists
+    again
+}
+
+priv fn measure(t:layout.Tree,list:List) -> f32 {
+    if list.rows.is_empty() || t.of_node[list.rows[0].tops[0].ix]==layout.NONE { return 0.0 }
+    let a=t.boxes[t.of_node[list.rows[0].tops[0].ix]]
+    if list.rows.len()>1 && t.of_node[list.rows[1].tops[0].ix]!=layout.NONE { return t.boxes[t.of_node[list.rows[1].tops[0].ix]].y-a.y }
+    a.h+a.margin.t+a.margin.b
+}
+
+/// Make the rows of a windowed list those of shown[from..to].
+priv fn place(mut p:Page,mut list:List,from:u64,to:u64,items:Vec<Item>,values:Vec<(str,str)>) {
+    let kept:Map<u32,Row> = Map.new()
+    let wanted:Set<u32> = Set.new()
+    for i in from..to { wanted.insert(list.shown[i]) }
+    for row in move std.mem.replace(mut list.rows,[]) {
+        if wanted.contains(row.id) { kept.insert(row.id,move row); continue }
+        let_go(mut p,row)
+        list.spare.push(move row)
+    }
+    let next=p.doc.at(list.above).next
+    for i in from..to {
+        let id=list.shown[i]
+        let row=kept.remove(id) ?? take_row(mut p,mut list,id,items[id],values)
+        if row.tops[0]==next { next=p.doc.at(next).next } else { p.doc.insert(list.host,row.tops[0],next) }
+        list.rows.push(move row)
+    }
+}
+
+pub fn Ui.wheel(mut ui:Ui,x:f32,y:f32,up:bool) -> bool {
+    if ui.pages.is_empty() { return false }
+    let p=ui.pages[0]
+    let .Some(t)=target(p,ui.header,x,y) else { return false }
+    let .Some(port)=p.doc.atoms.find("data-scroll") else { return false }
+    let n=t.node
+    while n.is_some() {
+        if p.doc.has_attr(n,port) {
+            let step=t.rect.h
+            ui.pages[0].scroll=std.f32.max(0.0,p.scroll+if up { -step } else { step })
+            ui.pages[0].changed=true
+            return true
+        }
+        n=p.doc.at(n).parent
+    }
+    false
+}
+
+/// Scroll the box with data-scroll, to the focused row if the keyboard has just gone there.
+priv fn scroll(mut p:Page,mut t:layout.Tree) {
+    for n in p.ports {
+        let i=t.of_node[n.ix]
+        if i==layout.NONE { continue }
+        if p.seek_focus && p.focus.is_some() && p.doc.is_inclusive_ancestor(n,p.focus) {
+            let row=t.of_node[p.focus.ix]
+            if row!=layout.NONE {
+                let port=t.page_rect(i)
+                let item=t.page_rect(row)
+                // Boxes may be scrolled already, when nothing but styles changed.
+                let y=item.y+t.boxes[i].scroll_y-port.y
+                if y<p.scroll { p.scroll=y }
+                else if y+item.h-port.h>p.scroll { p.scroll=y+item.h-port.h }
+            }
+        }
+        p.seek_focus=false
+        t.scroll_to(i,0.0,p.scroll)
+        p.scroll=t.boxes[i].scroll_y
+    }
+}

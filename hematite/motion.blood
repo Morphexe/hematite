@@ -80,7 +80,16 @@ priv fn style_only(d: dom.Document, n: base.NodeId, name: base.Atom) -> bool {
 
 /// Bring styles, animations and the list for layout up to date with the logged changes.
 priv fn restyle(mut p: Page, whole: bool) {
-    let was = p.styles.of_node.clone()
+    p.was = p.styles.of_node.clone()
+    p.was_pseudos = p.styles.pseudos.clone()
+    p.was_epoch = p.styles.epoch
+    let was = p.was.clone()
+    if !p.born.is_empty() {
+        let fresh: Set<u32> = Set.new()
+        for n in p.born { fresh.insert(n.ix); if n.ix < was.len() { was[n.ix] = css.NO_STYLE } }
+        p.tracks.retain { t => !fresh.contains(t.node.ix) }
+        p.born.clear()
+    }
     let old: Option<css.Styles> = .None
     if whole {
         p.engine.clear_samples()

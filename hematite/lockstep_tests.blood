@@ -2,7 +2,8 @@
 /// commands, atlas and controls, bit for bit, after any sequence of actions.
 namespace hematite
 
-struct Pair { quick:Ui, whole:Ui, model:Model=Model {}, x:f32= -1.0, y:f32= -1.0 }
+/// `alike`: the same picture is enough, whatever the pages are made of.
+struct Pair { alike:bool=false, quick:Ui, whole:Ui, model:Model=Model {}, x:f32= -1.0, y:f32= -1.0 }
 
 priv fn next(mut seed:u64,n:u64) -> u64 {
     seed=(seed*1103515245+12345)%2147483648
@@ -12,6 +13,18 @@ priv fn next(mut seed:u64,n:u64) -> u64 {
 priv fn differs(p:Pair) -> str {
     let a=p.quick
     let b=p.whole
+    if p.alike {
+        if a.draws!=b.draws { return "draws ${a.draws} for ${b.draws}" }
+        // Place, colours, kind and clip. Numbers of records and tiles may differ.
+        for i in 0..a.draws.to_u64() {
+            for k in [0u64,1,2,3,4,5,6,7,8,9,10,11,13,14,15,20,21,22,23] {
+                let x=a.header[(a.first.to_u64()+i*8)*4+k]
+                let y=b.header[(b.first.to_u64()+i*8)*4+k]
+                if std.f32.abs(x-y)>0.01 { return "instance $i, float $k: $x for $y" }
+            }
+        }
+        return ""
+    }
     if a.draws!=b.draws || a.first!=b.first || a.header.len()!=b.header.len() { return "draws ${a.draws} for ${b.draws}, first ${a.first} for ${b.first}, floats ${a.header.len()} for ${b.header.len()}" }
     for i in 0..a.header.len() {
         if std.f32.to_bits(a.header[i])!=std.f32.to_bits(b.header[i]) { return "float $i (first ${a.first*4}): ${a.header[i]} for ${b.header[i]}" }
@@ -26,9 +39,31 @@ priv fn differs(p:Pair) -> str {
     ""
 }
 
+/// The rows after one random edit.
+priv fn edited(rows:Vec<Item>,a:u64,b:u64) -> Vec<Item> {
+    let out=[Item { key:r.key.clone(),title:r.title.clone(),detail:r.detail.clone() } for r in rows]
+    let at=if out.is_empty() { 0 } else { b%out.len() }
+    match a%8 {
+        0 | 1 | 2 => if !out.is_empty() { out[at].detail="${b*3}" }
+        3 => {
+            let more:Vec<Item> = []
+            for i in 0..out.len() {
+                if i==at { for k in 0..a%4 { more.push(Item { key:"${k%10}",title:"New $k of $b",detail:"$a" }) } }
+                more.push(Item { key:out[i].key.clone(),title:out[i].title.clone(),detail:out[i].detail.clone() })
+            }
+            out=move more
+        }
+        4 => out=[Item { key:out[i].key.clone(),title:out[i].title.clone(),detail:out[i].detail.clone() } for i in 0..out.len() if i<at || i>=at+a%5]
+        5 => out.reverse()
+        6 => for k in 0..b%30 { out.push(Item { key:"${k%10}",title:"Late vial $k",detail:"$b" }) }
+        _ => if b%4==0 { out.clear() }
+    }
+    out
+}
+
 /// One random action on both.
 priv fn act(mut p:Pair,names:Vec<str>,mut seed:u64) -> str {
-    let kind=next(mut seed,12)
+    let kind=next(mut seed,14)
     let a=next(mut seed,1000)
     let b=next(mut seed,540)
     let dt:f64=0.016
@@ -44,12 +79,19 @@ priv fn act(mut p:Pair,names:Vec<str>,mut seed:u64) -> str {
         if a%3==0 { p.y+=48.0 }
         if p.quick.release(p.x,p.y)!=p.whole.release(p.x,p.y) { return "release" }
     } else if kind==7 { if p.quick.wheel(p.x,p.y,a%2==0)!=p.whole.wheel(p.x,p.y,a%2==0) { return "wheel" } }
-    else if kind==8 { if p.quick.keyboard(9,a%4==0)!=p.whole.keyboard(9,a%4==0) { return "tab" } }
+    else if kind==8 { if !p.alike && p.quick.keyboard(9,a%4==0)!=p.whole.keyboard(9,a%4==0) { return "tab" } }
     else if kind==9 {
         let c=if a%4==0 { 8u32 } else { ("aeiov "[a%6..a%6+1]).byte(0).to_u32() }
         p.quick.character(c)
         p.whole.character(c)
     } else if kind==10 { p.model.key='0'+a%10 }
+    else if kind>11 && !p.quick.lists.is_empty() {
+        let rows=edited(p.quick.lists[0].rows,a,b)
+        let same=[Item { key:r.key.clone(),title:r.title.clone(),detail:r.detail.clone() } for r in rows]
+        p.quick.list("goods",move rows)
+        p.whole.list("goods",move same)
+        if p.quick.lists_changed || p.whole.lists_changed { return "wants a reload" }
+    }
     else { dt=(a%7).to_f64()*0.1 }
     p.quick.update(p.model,p.x,p.y,dt)
     p.whole.update(p.model,p.x,p.y,dt)
@@ -62,8 +104,8 @@ priv fn pair(html_text:str,rules:str,names:Vec<str>,rows:u64) -> Option<Pair> {
     for whole in [false,true] {
         let items:Vec<Item> = []
         for i in 0..rows { items.push(Item { key:"${i%10}",title:"Vial $i of ${i*7%31}",detail:"${i*13%300}" }) }
-        let page=compile_lists(html_text,rules,960,540,[Items { name:"goods",rows:move items }])?
-        let ui=Ui { pages:[move page],whole }
+        let page=compile_lists(html_text,rules,960,540,[Items { name:"goods",rows:[Item { key:r.key.clone(),title:r.title.clone(),detail:r.detail.clone() } for r in items] }])?
+        let ui=Ui { pages:[move page],whole,lists:[Items { name:"goods",rows:move items }] }
         for n in names { ui.set(n,"40") }
         ui.update(Model {},-1.0,-1.0,0.0)
         made.push(move ui)
@@ -133,4 +175,103 @@ test "rows out of sight cost no instances and take no clicks" {
 test "a placed panel measures shrunken contents again" {
     // Six actions, cut down from a random run: the panel's height was settled between two changes.
     assert replay(SHOP,SHOP_RULES,["coins","query","chosen"],6,[1579892904,794633427,861950912,221715161,906116048,765751100])==""
+}
+
+/// The same with line breaks around each row, as people write it.
+const SPACED:str = "<body data-render='gpu'><template id='goods'>\n    <button class='item' data-key='{{item.key}}' data-drag data-filter='query'><span class='name'>{{item.title}}</span><span class='cost'>{{item.detail}}</span></button>\n</template><section class='shop' data-block><header><h1>Shop</h1><span class='purse'>{{coins}} drops</span></header><button class='search' data-edit='query'><span data-if='!{{query}}'>Search</span><span>{{query}}</span></button><div class='list' data-each='goods' data-scroll data-block>\n</div><footer><span>Selected: {{chosen}}</span><button class='buy' data-event='buy'>Buy</button></footer></section><aside id='notice' hidden><span>Updated</span></aside></body>"
+
+const STILL:str = "*{transition:none !important;animation:none !important}"
+
+/// A list with a window beside the same list without, under the same actions.
+priv fn windowed(page:str,rows:u64) -> Option<Pair> {
+    let a=pair(page.replace("data-scroll","data-scroll data-virtual"),"$SHOP_RULES$STILL",["coins","query","chosen"],rows)?
+    let b=pair(page,"$SHOP_RULES$STILL",["coins","query","chosen"],rows)?
+    .Some(Pair { alike:true,quick:move a.quick,whole:move b.quick })
+}
+
+@timeout(ms: 60000)
+test "a windowed list shows what an ordinary one shows" (seed: u64) {
+    let .Some(p)=windowed(if seed%2==0 { SHOP } else { SPACED },[3u64,40,300][seed%3]) else { assert false; return }
+    assert differs(p)==""
+    let s=seed*7919+17
+    for i in 0..150 {
+        let one=next(mut s,32768)*65536+next(mut s,65536)
+        let error=act(mut p,["coins","chosen"],mut one)
+        assert "action $i: $error"=="action $i: "
+        let list=p.quick.pages[0].lists[0]
+        assert list.rows.len()<=20 && list.rows.is_empty()==list.shown.is_empty()
+    }
+}
+
+@timeout(ms: 60000)
+test "rows changed in place are those of a new page" (seed: u64) {
+    let .Some(p)=pair(SHOP,"$SHOP_RULES$STILL",["coins","query","chosen"],12) else { assert false; return }
+    let s=seed*104729+3
+    for _ in 0..40 {
+        p.quick.list("goods",edited(p.quick.lists[0].rows,next(mut s,1000),next(mut s,540)))
+        p.quick.update(p.model,-1.0,-1.0,0.016)
+        let rows=[Item { key:r.key.clone(),title:r.title.clone(),detail:r.detail.clone() } for r in p.quick.lists[0].rows]
+        let .Some(page)=compile_lists(SHOP,"$SHOP_RULES$STILL",960,540,[Items { name:"goods",rows:move rows }]) else { assert false; return }
+        let anew=Ui { pages:[move page] }
+        for n in ["coins","query","chosen"] { anew.set(n,"40") }
+        anew.update(p.model,-1.0,-1.0,0.0)
+        p.whole=move anew
+        p.alike=true
+        assert differs(p)==""
+    }
+}
+
+test "the keyboard walks through a windowed list and drags reorder it" {
+    let .Some(p)=windowed(SPACED,200) else { assert false; return }
+    let ui=move p.quick
+    // The search field, then every row in turn.
+    for i in 0..101 {
+        assert ui.keyboard(9,false)==0
+        ui.update(Model {},-1.0,-1.0,0.016)
+    }
+    let page=ui.pages[0]
+    assert page.doc.text_content(page.focus).contains("Vial 99 of")
+    assert ui.pages[0].lists[0].rows.len()<=20 && ui.pages[0].scroll>4000.0
+    let ids=[r.id for r in ui.pages[0].lists[0].rows]
+    assert ids.contains(99) && !ids.contains(0)
+}
+
+test "changing one row keeps scrolling, focus and the other rows" {
+    let .Some(p)=pair(SHOP,SHOP_RULES,["coins","query","chosen"],60) else { assert false; return }
+    let ui=move p.quick
+    for _ in 0..3 { ui.update(Model {},480.0,300.0,0.5) }
+    for _ in 0..4 { assert ui.wheel(480.0,300.0,false); ui.update(Model {},480.0,300.0,0.5) }
+    let scrolled=ui.pages[0].scroll
+    assert scrolled>0.0 && ui.press(480.0,300.0).is_some() && ui.release(480.0,300.0)>0
+    let focus=ui.pages[0].focus
+    let node=ui.pages[0].lists[0].rows[20].tops[0]
+    let epoch=ui.epoch
+    let rows=[Item { key:r.key.clone(),title:r.title.clone(),detail:r.detail.clone() } for r in ui.lists[0].rows]
+    rows[1].title="{{coins}} and <b>"
+    ui.list("goods",move rows)
+    ui.update(Model {},480.0,300.0,0.016)
+    let page=ui.pages[0]
+    assert !ui.lists_changed && ui.epoch==epoch && page.scroll==scrolled && page.focus==focus && page.lists[0].rows[20].tops[0]==node
+    assert page.doc.text_content(page.lists[0].rows[1].tops[0]).contains("{{coins}} and <b>")
+}
+
+test "rows that need files still ask for a reload" {
+    let .Some(page)=compile_lists("<body data-render='gpu'><template id='goods'><p>{{item.title}}<img src='a.svg'></p></template><div data-each='goods'></div></body>","p{margin:0}",320,200,[]) else { assert false; return }
+    let ui=Ui { pages:[move page] }
+    ui.list("goods",[Item { key:"1",title:"x" }])
+    assert ui.lists_changed
+}
+
+test "equal rows can be added to and taken from equal rows" {
+    let .Some(p)=pair(SHOP,"$SHOP_RULES$STILL",["coins","query","chosen"],0) else { assert false; return }
+    let ui=move p.quick
+    for n in [1u64,3,2,4,1,0,2] {
+        ui.list("goods",[Item { key:"1",title:"Same" } for _ in 0..n])
+        ui.update(Model {},-1.0,-1.0,0.016)
+        let page=ui.pages[0]
+        let count=0u64
+        let at=page.doc.at(page.lists[0].host).first
+        while at.is_some() { count+=1; at=page.doc.at(at).next }
+        assert count==n && page.lists[0].rows.len()==n
+    }
 }

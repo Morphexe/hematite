@@ -1,0 +1,7 @@
+/build/
+*.exe
+*.pdb
+*.spv
+*.log
+__pycache__/
+.venv/

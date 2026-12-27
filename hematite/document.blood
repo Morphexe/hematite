@@ -22,6 +22,8 @@ struct Target {
     box:u64
     link:u64=0
     animated:bool=false
+    /// Scrolled out of its list: the keyboard can reach it, the pointer cannot.
+    away:bool=false
     key: u64
     z: i32
 }
@@ -49,6 +51,13 @@ struct Page {
     replaced: Map<u32,layout.Replaced>
     cache: paint.Cache
     bindings: Vec<Binding>
+    /// Elements with data-key.
+    keyed: Vec<base.NodeId> = []
+    /// Nodes whose animations start again at the next update.
+    restart: Vec<base.NodeId> = []
+    order: Vec<u32> = []
+    /// Nodes that layout has to look at again for more than their style.
+    touched: Vec<layout.Touched> = []
     selected: base.Atom
     tracks: Vec<Track> = []
     targets: Vec<Target> = []
@@ -96,6 +105,8 @@ pub struct Ui {
     pub style_ns:u64=0
     pub layout_ns:u64=0
     pub draw_ns:u64=0
+    /// For tests: style and lay out everything at every change.
+    whole:bool=false
 }
 
 priv fn source(path: str) -> Option<str> needs { std.sys.Fs } {
@@ -165,8 +176,7 @@ priv fn bind(mut page: Page, model: Model, values: Vec<(str,str)>) {
         } else if page.doc.atoms.text(b.attr)=="data-if" { show(mut page.doc,b.node,condition(value)) }
         else if (page.doc.attr(b.node,b.attr) ?? "")!=value { page.doc.set_attr(b.node,b.attr,value) }
     }
-    for i in 0..page.doc.nodes.len() {
-        let n = base.NodeId { ix: i.to_u32() }
+    for n in page.keyed {
         let .Some(k) = action(page.doc,n) else { continue }
         let on = k == model.key || k >= 'A' && model.toggles & (1u64 << (k - 'A')) != 0
         if on && !page.doc.has_attr(n,page.selected) { page.doc.set_attr(n,page.selected,"") }
@@ -212,6 +222,7 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
     let world = doc.atoms.intern("data-world")
     let sheets: Vec<css.Sheet> = []
     let bindings: Vec<Binding> = []
+    let keyed: Vec<base.NodeId> = []
     let content = false
     let key = doc.atoms.intern("data-key")
     for i in 0..doc.nodes.len() {
@@ -233,7 +244,10 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
             if xyz.len() != 3 { return .None }
             anchors.push(Anchor { node:n,xyz:[xyz[0],xyz[1],xyz[2]],style:base.own(doc.attr(n,base.atom.STYLE) ?? "") })
         }
-        if doc.has_attr(n,key) && action(doc,n).is_none() { return .None }
+        if doc.has_attr(n,key) {
+            if action(doc,n).is_none() { return .None }
+            keyed.push(n)
+        }
         for a in el.attrs {
             if a.value.contains("{{") { bindings.push(Binding { node:n, attr:a.name, template:a.value.clone() }) }
         }
@@ -246,11 +260,15 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
     let engine = css.Engine.new(css.Media { width:viewport.w,height:viewport.h })
     engine.set_sheets(move sheets)
     let selected = doc.atoms.intern("selected")
+    engine.keep_old = true
     let styles = engine.style_all(mut doc)
+    // From here on every change is logged, so that only what it touches is done again.
+    doc.log_mutations = true
+    doc.changes.clear()
     let body = doc.find(doc.root,base.atom.BODY)
     let gpu = attr(doc,body,"data-render")=="gpu"
     .Some(Page { gpu,doc:move doc, engine:move engine, styles:move styles, viewport, selected,
-        bindings:move bindings, anchors:move anchors, images:paint.Images.new(), replaced:Map.new(), cache:paint.Cache.new() })
+        bindings:move bindings, keyed:move keyed, anchors:move anchors, images:paint.Images.new(), replaced:Map.new(), cache:paint.Cache.new() })
 }
 
 priv fn unchanged(p: Page, markup: str, rules: str, w:u32, h:u32) -> bool needs { std.sys.Fs } {
@@ -296,6 +314,7 @@ priv fn target(p: Page, data:Vec<f32>, x: f32, y: f32) -> Option<Target> {
     let i = p.targets.len()
     while i > 0 {
         i -= 1
+        if p.targets[i].away { continue }
         if moving_hit(p.targets[i],data,p.clock.to_f32(),x,y) { return .Some(p.targets[i].clone()) }
     }
     .None
@@ -311,11 +330,22 @@ pub fn Ui.hit(ui: Ui, x: f32, y: f32) -> Option<u64> {
     .Some(target(ui.pages[0],ui.header,x,y)?.key)
 }
 
-priv fn hover(mut d: dom.Document, node: base.NodeId, on: bool) {
-    let n = node
+priv fn mark(mut d: dom.Document, n: base.NodeId, flag: u32, on: bool) {
+    if (d.nodes[n.ix].flags & flag != 0) == on { return }
+    d.nodes[n.ix].flags ^= flag
+    d.note_state(n)
+}
+
+/// Move the hover state. Ancestors of both nodes keep it.
+priv fn hover(mut d: dom.Document, from: base.NodeId, to: base.NodeId) {
+    let n = from
     while n.is_some() {
-        if on { d.nodes[n.ix].flags |= dom.F_HOVER }
-        else { d.nodes[n.ix].flags &= 0xffff_ffff ^ dom.F_HOVER }
+        if !d.is_inclusive_ancestor(n,to) { mark(mut d,n,dom.F_HOVER,false) }
+        n = d.at(n).parent
+    }
+    n = to
+    while n.is_some() {
+        mark(mut d,n,dom.F_HOVER,true)
         n = d.at(n).parent
     }
 }
@@ -340,7 +370,47 @@ priv fn clipped(tree: layout.Tree, st: css.Styles, parent: u32, box: base.Rect, 
     rect
 }
 
-priv fn bounds(mut p: Page, tree: layout.Tree, mut header: Vec<f32>) -> base.Rect {
+/// Boxes in document order, which is paint order. In the arena a wrapper can follow what it
+/// wraps, and partial layout appends.
+priv fn paint_order(t: layout.Tree, mut out: Vec<u32>) {
+    out.clear()
+    if t.boxes.is_empty() { return }
+    let at: u32 = 0
+    loop {
+        out.push(at)
+        if t.boxes[at].first != layout.NONE { at = t.boxes[at].first; continue }
+        while at != 0 && t.boxes[at].next == layout.NONE { at = t.boxes[at].parent }
+        if at == 0 { return }
+        at = t.boxes[at].next
+    }
+}
+
+/// What every box needs from its ancestors, found once for each parent.
+struct Around {
+    /// For the children of a box: the clip in page pixels, with transforms.
+    clips: Vec<Option<base.Rect>>
+    /// A box or one of its ancestors has a transform.
+    turned: Vec<bool>
+}
+
+priv fn around(t: layout.Tree, st: css.Styles, order: Vec<u32>) -> Around {
+    let turned: Vec<bool> = Vec.filled(t.boxes.len(),false)
+    for i in order {
+        let b = t.boxes[i]
+        turned[i] = b.parent != layout.NONE && turned[b.parent] || b.style < st.pool.len() && !st.pool[b.style].transform.is_empty()
+    }
+    Around { clips:Vec.filled(t.boxes.len(),.None),turned:move turned }
+}
+
+priv fn clip_in(mut a: Around, t: layout.Tree, st: css.Styles, parent: u32, viewport: base.Rect) -> base.Rect {
+    if parent == layout.NONE { return viewport }
+    if a.clips[parent] is .Some(r) { return r }
+    let r = clipped(t,st,parent,viewport,viewport)
+    a.clips[parent] = .Some(r)
+    r
+}
+
+priv fn bounds(mut p: Page, tree: layout.Tree, mut near: Around, mut header: Vec<f32>) -> base.Rect {
     let viewport = base.Rect { x:0.0,y:0.0,w:p.viewport.w,h:p.viewport.h }
     let area = base.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
     p.targets.clear()
@@ -350,7 +420,9 @@ priv fn bounds(mut p: Page, tree: layout.Tree, mut header: Vec<f32>) -> base.Rec
     let block = p.doc.atoms.find("data-block") ?? base.NO_ATOM
     let toggle = p.doc.atoms.find("data-toggle") ?? base.NO_ATOM
     let shader = p.doc.atoms.find("data-shader") ?? base.NO_ATOM
-    for i in 0..tree.boxes.len() {
+    let edit = p.doc.atoms.find("data-edit") ?? base.NO_ATOM
+    let drag = p.doc.atoms.find("data-drag") ?? base.NO_ATOM
+    for i in p.order {
         let b = tree.boxes[i]
         let n = b.node
         if n.is_none() || b.style >= p.styles.pool.len() { continue }
@@ -362,7 +434,7 @@ priv fn bounds(mut p: Page, tree: layout.Tree, mut header: Vec<f32>) -> base.Rec
             if style.background.a > 0 { area = viewport }
             continue
         }
-        let r = paint.transformed_bounds(tree,p.styles,i.to_u32())
+        let r = if near.turned[i] { paint.transformed_bounds(tree,p.styles,i) } else { tree.page_rect(i) }
         if r.is_empty() { continue }
         area = area.union(r)
         for shadow in style.box_shadows {
@@ -379,10 +451,11 @@ priv fn bounds(mut p: Page, tree: layout.Tree, mut header: Vec<f32>) -> base.Rec
         }
         if !font.pointer_events { continue }
         let key = action(p.doc,n)
-        if key.is_some() || el.name == base.atom.NAV || el.name == base.atom.BUTTON || p.doc.has_attr(n,block) || p.doc.has_attr(n,toggle) || p.doc.has_attr(n,event) || !attr(p.doc,n,"data-edit").is_empty() {
-            let rect = clipped(tree,p.styles,b.parent,r,viewport)
-            if rect.is_empty() && !(p.doc.atoms.find("data-drag") is .Some(a) && p.doc.has_attr(n,a)) { continue }
-            p.targets.push(Target { node:n,rect,box:i,local:tree.page_rect(i.to_u32()),clip:clipped(tree,p.styles,b.parent,viewport,viewport),key:if p.doc.has_attr(n,base.atom.DISABLED) { 0 } else { key ?? 0 },z:style.z_index ?? 0 })
+        if key.is_some() || el.name == base.atom.NAV || el.name == base.atom.BUTTON || p.doc.has_attr(n,block) || p.doc.has_attr(n,toggle) || p.doc.has_attr(n,event) || !(p.doc.attr(n,edit) ?? "").is_empty() {
+            let clip = clip_in(mut near,tree,p.styles,b.parent,viewport)
+            let rect = r.intersect(clip)
+            if rect.is_empty() && !p.doc.has_attr(n,drag) { continue }
+            p.targets.push(Target { node:n,rect,box:i.to_u64(),local:if near.turned[i] { tree.page_rect(i) } else { r },clip,key:if p.doc.has_attr(n,base.atom.DISABLED) { 0 } else { key ?? 0 },z:style.z_index ?? 0 })
         }
     }
     p.targets.sort_by { a,b => if a.z < b.z { Ordering.Less } else if a.z > b.z { Ordering.Greater } else { Ordering.Equal } }
@@ -411,16 +484,12 @@ pub fn Ui.update(mut ui: Ui, model: Model, x: f32, y: f32, dt: f64) {
     if dirty {
         if page.fresh || page.rebind || page.model != model { bind(mut page,model,ui.values) }
         if page.hover != over {
-            hover(mut page.doc,page.hover,false)
-            hover(mut page.doc,over,true)
+            hover(mut page.doc,page.hover,over)
             cue(mut page,over,"data-hover-sound")
             tooltip(mut page,over)
             page.hover = over
         }
-        page.engine.clear_samples()
-        let plain = page.engine.style_all(mut page.doc)
-        page.tracks = tracks(mut page.engine,page.doc,plain,if page.fresh { plain } else { page.styles },page.tracks,page.clock)
-        page.styles = move plain
+        restyle(mut page,!page.gpu || ui.whole)
         page.fresh = false
         page.changed = false
     }
@@ -431,19 +500,23 @@ pub fn Ui.update(mut ui: Ui, model: Model, x: f32, y: f32, dt: f64) {
     let styled=if ui.profile { std.perf.now_ns() } else { 0 }
     let opts=layout.Options { viewport:page.viewport,retain:true }
     let tree=if (try page.retained.pop()).ok() is .Some(old) {
-        old.relayout(page.doc,page.styles,mut ui.fonts,page.replaced,opts)
+        let part = dirty && page.gpu && !ui.whole && old.try_restyle(page.doc,page.styles,mut ui.fonts,page.replaced,opts,page.touched)
+        if !part { old.relayout(page.doc,page.styles,mut ui.fonts,page.replaced,opts) }
         move old
     } else { layout.run(page.doc,page.styles,mut ui.fonts,page.replaced,opts) }
+    page.touched.clear()
     scroll(mut page,mut tree)
+    paint_order(tree,mut page.order)
+    let near = around(tree,page.styles,page.order)
     ui.layouts+=1
     let laid=if ui.profile { std.perf.now_ns() } else { 0 }
-    let clip = bounds(mut page,tree,mut ui.header)
+    let clip = bounds(mut page,tree,mut near,mut ui.header)
     ui.draws=0
     ui.plot_end=0
     ui.first=0
     if page.gpu {
         ui.pixels.clear()
-        ui.first=build_list(mut page,tree,mut ui.fonts,mut ui.atlas,mut ui.header)
+        ui.first=build_list(mut page,tree,mut near,mut ui.fonts,mut ui.atlas,mut ui.header)
         for plot in page.plots { if plot.offset!=0 { ui.plot_end=std.num.max(ui.plot_end,plot.offset+4+plot.values.len()) } }
         ui.draws=((ui.header.len()/4-ui.first.to_u64())/8).to_u32()
     } else if clip.is_empty() { ui.pixels.clear() }

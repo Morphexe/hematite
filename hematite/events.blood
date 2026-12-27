@@ -37,9 +37,9 @@ priv fn expand(mut d: dom.Document) -> bool {
 
 priv fn focus(mut p: Page, n: base.NodeId) {
     if p.focus == n { return }
-    if p.focus.is_some() { p.doc.nodes[p.focus.ix].flags &= 0xffff_ffff ^ dom.F_FOCUS }
+    if p.focus.is_some() { mark(mut p.doc,p.focus,dom.F_FOCUS,false) }
     p.focus = n
-    if n.is_some() { p.doc.nodes[n.ix].flags |= dom.F_FOCUS }
+    if n.is_some() { mark(mut p.doc,n,dom.F_FOCUS,true) }
     p.changed = true
 }
 

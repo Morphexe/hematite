@@ -50,6 +50,7 @@ priv struct Redo {
     earlier:Vec<Cached>
     min_w:f32
     max_w:f32
+    asked:bool
     /// What a table asks beyond its intrinsic width, see `table_widest`.
     wide:Option<f32>
     baseline:f32
@@ -516,6 +517,7 @@ priv fn forget(mut c:Ctx,b:u32) {
     if c.has(b,W_OOF) && !c.placed_heights.is_empty() { let _ = c.placed_heights.remove(b) }
     c.w[b].min_w = std.f32.NAN
     c.w[b].max_w = std.f32.NAN
+    c.w[b].asked = false
 }
 
 /// Containers that look further into their contents than a box's size,
@@ -556,7 +558,7 @@ priv fn seek(mut c:Ctx,mut todo:Vec<Redo>,from:u32) {
                 h = c.history[h].next
             }
             let x = c.t.boxes[at]
-            todo.push(Redo { b:at,last:c.measures[slot],earlier:move earlier,min_w:c.w[at].min_w,max_w:c.w[at].max_w,wide:c.wide_tables.lookup(at),
+            todo.push(Redo { b:at,last:c.measures[slot],earlier:move earlier,min_w:c.w[at].min_w,max_w:c.w[at].max_w,asked:c.w[at].asked,wide:c.wide_tables.lookup(at),
                 baseline:x.baseline,last_baseline:x.last_baseline,margin:x.margin })
             forget(mut c,at)
             return
@@ -569,7 +571,8 @@ priv fn seek(mut c:Ctx,mut todo:Vec<Redo>,from:u32) {
 /// Lay out one queued box under its old constraints. True when nothing
 /// its container could have asked has another answer.
 priv fn redo(mut c:Ctx,x:Redo) -> bool {
-    let same_out = true
+    // Nobody knows what the container was told: it has to ask again.
+    let same_out = !(x.asked && x.min_w.is_nan())
     // Measure first: that resets the edges of what's inside.
     if !x.min_w.is_nan() {
         let r = c.intrinsic(x.b)

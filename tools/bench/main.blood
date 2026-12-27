@@ -100,10 +100,10 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             out.push("| ${page.0} ${size.0} | ${us(s.idle)} | ${us(s.changed)} | ${us(s.changed_p99)} | ${us(s.style)} | ${us(s.layout)} | ${us(s.paint)} | ${s.instances} | ${(s.commands+512)/1024} KB | ${(s.atlas+512)/1024} KB |\n")
         }
     }
-    out.push("\nWhile idle: $allocs allocations, $rebuilt rebuilds\n\n| Rows in the list | Idle frame | One value changed | p99 | Instances |\n|---|---:|---:|---:|---:|\n")
+    out.push("\nWhile idle: $allocs allocations, $rebuilt rebuilds\n\n| Rows in the list | Idle frame | One value changed | p99 | Style | Layout | Display list | Instances |\n|---|---:|---:|---:|---:|---:|---:|---:|\n")
     for rows in [10u64,100,1000] {
         let .Some(s) = measure("examples/shop","coins",1920,1080,rows,false) else { return 1 }
-        out.push("| $rows | ${us(s.idle)} | ${us(s.changed)} | ${us(s.changed_p99)} | ${s.instances} |\n")
+        out.push("| $rows | ${us(s.idle)} | ${us(s.changed)} | ${us(s.changed_p99)} | ${us(s.style)} | ${us(s.layout)} | ${us(s.paint)} | ${s.instances} |\n")
     }
     out.push("\n| Page | Software, one value changed | p99 | Of that, painting |\n|---|---:|---:|---:|\n")
     for page in pages {

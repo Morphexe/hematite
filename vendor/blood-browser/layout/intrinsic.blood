@@ -35,6 +35,7 @@ pub fn Ctx.place_height(mut c:Ctx,b:u32,h:f32) {
     // What was measured with another height doesn't hold.
     let at = b
     loop {
+        if !c.w[at].min_w.is_nan() { c.w[at].asked = true }
         c.w[at].min_w = std.f32.NAN
         c.w[at].max_w = std.f32.NAN
         let next = if at != b && c.has(at,W_OOF) { NONE } else { c.t.boxes[at].first }
@@ -159,6 +160,7 @@ pub fn Ctx.intrinsic(mut c: Ctx, b: u32) -> (f32, f32) {
         hi = fmax(cw * n + gap, lo)
     }
     c.w[b].min_w = lo
+    c.w[b].asked = false
     c.w[b].max_w = hi
     (lo, hi)
 }

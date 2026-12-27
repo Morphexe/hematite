@@ -145,7 +145,7 @@ priv fn scroll(mut p:Page,mut t:layout.Tree) {
     let .Some(a)=p.doc.atoms.find("data-scroll") else { return }
     for i in 0..t.boxes.len() {
         let n=t.boxes[i].node
-        if n.is_some() && p.doc.has_attr(n,a) {
+        if n.is_some() && p.doc.has_attr(n,a) && t.of_node[n.ix]==i.to_u32() {
             if p.seek_focus && p.focus.is_some() && p.doc.is_inclusive_ancestor(n,p.focus) {
                 let row=t.of_node[p.focus.ix]
                 if row!=layout.NONE {
@@ -193,10 +193,10 @@ pub fn Ui.inspect(mut ui:Ui,x:f32,y:f32) {
     let name="viewport"
     let highlight="display:none"
     let dimensions="${p.viewport.w.to_u32()} x ${p.viewport.h.to_u32()}"
-    for i in 0..t.boxes.len() {
+    for i in p.order {
         let b=t.boxes[i]
         if b.node.is_none() || !(p.doc.at(b.node).kind is .Element) { continue }
-        let r=paint.transformed_bounds(t,p.styles,i.to_u32())
+        let r=paint.transformed_bounds(t,p.styles,i)
         if !r.contains(x,y) || !p.styles.texts[p.styles.pool[b.style].text].pointer_events { continue }
         let el=p.doc.at(b.node)
         name=base.own(p.doc.atoms.text(el.name))
@@ -244,6 +244,6 @@ priv fn tooltip(mut p:Page,n:base.NodeId) {
 priv fn notice(mut p:Page,message:str) {
     let n=caption(mut p,"notice",message)
     if n.is_none() { return }
-    p.tracks.retain { t => t.node!=n }
+    p.restart.push(n)
     p.changed=true
 }

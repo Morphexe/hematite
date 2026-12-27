@@ -29,13 +29,13 @@ Median times for the three pages above at 1080p, on a Ryzen 9 7950X and an RTX 4
 
 | | Hunt | Blood Bank | Vitals |
 |---|---:|---:|---:|
-| CPU, nothing changed | 0.07 µs | 0.07 µs | 0.06 µs |
-| CPU, one value changed | 168 µs | 150 µs | 82 µs |
-| GPU, one draw, with backdrop blur | 13 µs | 21 µs | 16 µs |
-| GPU, one draw, without it | 4 µs | 4 µs | 4 µs |
+| CPU, nothing changed | 0.01 µs | 0.01 µs | 0.01 µs |
+| CPU, one value changed | 27 µs | 29 µs | 20 µs |
+| GPU, one draw, with backdrop blur | 13 µs | 20 µs | 15 µs |
+| GPU, one draw, without it | 3 µs | 4 µs | 4 µs |
 
-A change lays out the whole page again, so cost grows with its size: with 1000 rows in a list it is 8.7 ms.
-[Benchmarks](docs/benchmarks.md) has the method, the software painter and the limits.
+A change styles and lays out only what it touches, and rows out of sight are not drawn. One value changed on a page
+with 1000 rows takes 0.7 ms. [Benchmarks](docs/benchmarks.md) has the method, the software painter and the limits.
 
 ## Use it
 

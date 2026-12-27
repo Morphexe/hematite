@@ -192,6 +192,8 @@ pub struct Work {
     pub ifc: u32 = NONE
     pub clamp_at:u32 = 0
     /// Intrinsic content widths; NaN until asked for.
+    /// Its container used `min_w` and `max_w`, which are gone since: `Ctx.place_height`.
+    asked: bool = false
     pub min_w: f32 = std.f32.NAN
     pub max_w: f32 = std.f32.NAN
     /// Containing block for absolute positioning, when out of flow.

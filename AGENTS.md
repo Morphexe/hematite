@@ -60,6 +60,8 @@ for name in rpg shop vitals; do blood run replay.main -- examples/$name/case.jso
 ```
 
 - `hematite/` is the library, `tools/replay/` is the command line for its `case.blood`, `shaders/` is the GPU side.
+- The GPU path updates styles and layout in part. `hematite/lockstep_tests.blood` drives it beside a page that does everything
+  again (`Ui.whole`) and compares commands, atlas and controls exactly. A failure prints its actions; `replay` runs them again.
 - `hematite/draw.blood` writes the command stream, `shaders/` reads it and `moving_hit` repeats its motion for the pointer.
   Change them together, and [docs/rendering.md](docs/rendering.md) too.
 - After a visible change, render the examples again into `docs/media/` with `tools/preview.py`.

@@ -1,0 +1,136 @@
+/// Partial style and layout must give what doing everything again gives: the same
+/// commands, atlas and controls, bit for bit, after any sequence of actions.
+namespace hematite
+
+struct Pair { quick:Ui, whole:Ui, model:Model=Model {}, x:f32= -1.0, y:f32= -1.0 }
+
+priv fn next(mut seed:u64,n:u64) -> u64 {
+    seed=(seed*1103515245+12345)%2147483648
+    (seed/65536)%n
+}
+
+priv fn differs(p:Pair) -> str {
+    let a=p.quick
+    let b=p.whole
+    if a.draws!=b.draws || a.first!=b.first || a.header.len()!=b.header.len() { return "draws ${a.draws} for ${b.draws}, first ${a.first} for ${b.first}, floats ${a.header.len()} for ${b.header.len()}" }
+    for i in 0..a.header.len() {
+        if std.f32.to_bits(a.header[i])!=std.f32.to_bits(b.header[i]) { return "float $i (first ${a.first*4}): ${a.header[i]} for ${b.header[i]}" }
+    }
+    if a.atlas.bytes!=b.atlas.bytes { return "atlas" }
+    let s=a.pages[0].targets
+    let t=b.pages[0].targets
+    if s.len()!=t.len() { return "targets ${s.len()} for ${t.len()}" }
+    for i in 0..s.len() {
+        if s[i].node!=t[i].node || s[i].rect!=t[i].rect || s[i].clip!=t[i].clip || s[i].away!=t[i].away || s[i].key!=t[i].key { return "target $i" }
+    }
+    ""
+}
+
+/// One random action on both.
+priv fn act(mut p:Pair,names:Vec<str>,mut seed:u64) -> str {
+    let kind=next(mut seed,12)
+    let a=next(mut seed,1000)
+    let b=next(mut seed,540)
+    let dt:f64=0.016
+    if kind<4 && !names.is_empty() {
+        let value=match a%5 { 0 => "", 1 => "0", 2 => "a much longer value than before", _ => "${a%100}" }
+        p.quick.set(names[b%names.len()],value)
+        p.whole.set(names[b%names.len()],value)
+    } else if kind<6 { p.x=a.to_f32(); p.y=b.to_f32() }
+    else if kind==6 {
+        p.x=a.to_f32()
+        p.y=b.to_f32()
+        if p.quick.press(p.x,p.y)!=p.whole.press(p.x,p.y) { return "press" }
+        if a%3==0 { p.y+=48.0 }
+        if p.quick.release(p.x,p.y)!=p.whole.release(p.x,p.y) { return "release" }
+    } else if kind==7 { if p.quick.wheel(p.x,p.y,a%2==0)!=p.whole.wheel(p.x,p.y,a%2==0) { return "wheel" } }
+    else if kind==8 { if p.quick.keyboard(9,a%4==0)!=p.whole.keyboard(9,a%4==0) { return "tab" } }
+    else if kind==9 {
+        let c=if a%4==0 { 8u32 } else { ("aeiov "[a%6..a%6+1]).byte(0).to_u32() }
+        p.quick.character(c)
+        p.whole.character(c)
+    } else if kind==10 { p.model.key='0'+a%10 }
+    else { dt=(a%7).to_f64()*0.1 }
+    p.quick.update(p.model,p.x,p.y,dt)
+    p.whole.update(p.model,p.x,p.y,dt)
+    if p.quick.take_events()!=p.whole.take_events() { return "events" }
+    differs(p)
+}
+
+priv fn pair(html_text:str,rules:str,names:Vec<str>,rows:u64) -> Option<Pair> {
+    let made:Vec<Ui> = []
+    for whole in [false,true] {
+        let items:Vec<Item> = []
+        for i in 0..rows { items.push(Item { key:"${i%10}",title:"Vial $i of ${i*7%31}",detail:"${i*13%300}" }) }
+        let page=compile_lists(html_text,rules,960,540,[Items { name:"goods",rows:move items }])?
+        let ui=Ui { pages:[move page],whole }
+        for n in names { ui.set(n,"40") }
+        ui.update(Model {},-1.0,-1.0,0.0)
+        made.push(move ui)
+    }
+    let whole=(try made.pop()).ok()?
+    let quick=(try made.pop()).ok()?
+    .Some(Pair { quick:move quick,whole:move whole })
+}
+
+/// Every action has a seed of its own, so that a failing sequence can be cut down.
+priv fn replay(html_text:str,rules:str,names:Vec<str>,rows:u64,actions:Vec<u64>) -> str {
+    let .Some(p)=pair(html_text,rules,names,rows) else { return "did not load" }
+    let first=differs(p)
+    if !first.is_empty() { return "first frame: $first" }
+    for i in 0..actions.len() {
+        let s=actions[i]
+        let error=act(mut p,names,mut s)
+        if !error.is_empty() { return "action $i of $actions: $error" }
+    }
+    ""
+}
+
+priv fn drive(html_text:str,rules:str,names:Vec<str>,rows:u64,seed:u64,steps:u64) -> str {
+    let s=seed*7919+17
+    let actions:Vec<u64> = []
+    for _ in 0..steps { actions.push(next(mut s,32768)*65536+next(mut s,65536)) }
+    replay(html_text,rules,names,rows,actions)
+}
+
+const SHOP:str = "<body data-render='gpu'><template id='goods'><button class='item' data-key='{{item.key}}' data-drag data-filter='query'><span class='name'>{{item.title}}</span><span class='cost'>{{item.detail}}</span></button></template><section class='shop' data-block><header><h1>Shop</h1><span class='purse'>{{coins}} drops</span></header><button class='search' data-edit='query'><span data-if='!{{query}}'>Search</span><span>{{query}}</span></button><div class='list' data-each='goods' data-scroll data-block></div><footer><span>Selected: {{chosen}}</span><button class='buy' data-event='buy'>Buy</button></footer></section><aside id='notice' hidden><span>Updated</span></aside></body>"
+const SHOP_RULES:str = "*{box-sizing:border-box}body{margin:0;font:15px sans-serif;color:#fee}[hidden]{display:none !important}.shop{position:absolute;left:50%;top:40px;width:440px;height:460px;margin-left:-220px;padding:20px;background:#130d26d8;border:1px solid #b79cff55;border-radius:18px;box-shadow:0 12px 30px #0008;animation:open 450ms ease-out both}header,footer{display:flex;align-items:center;justify-content:space-between}button{border:1px solid transparent;border-radius:9px;color:#fee;background:#300;transition:background-color 140ms ease,transform 140ms ease}button:hover{background:#600;transform:translateX(3px)}button:focus{border-color:#faa;outline:2px solid #fff}.search{width:100%;height:38px;margin:14px 0 12px}.list{height:268px;overflow-y:auto}.item{display:flex;justify-content:space-between;width:100%;height:48px;margin-bottom:7px}.item[selected]{background:#b01226;box-shadow:0 0 9px #f00}.item[dragging]{opacity:.5}#notice{position:absolute;left:0;bottom:8px;animation:gone 1600ms ease-out forwards}@keyframes open{from{opacity:0;transform:translateY(24px) scale(.94)}to{opacity:1;transform:translateY(0px) scale(1)}}@keyframes gone{0%{opacity:1}100%{opacity:0}}"
+
+@timeout(ms: 60000)
+test "partial updates of a scrolling list equal full ones" (seed: u64) {
+    assert drive(SHOP,SHOP_RULES,["coins","query","chosen"],60,seed,150)==""
+}
+
+const TREE:str = "<body data-render='gpu'><main><p class='a'>{{a}}</p><p class='b' data-if='{{b}}'>{{b}} and <i>{{a}}</i></p><div class='grid'><span>{{c}}</span><span data-tip='Hint {{a}}' data-key='2'>two</span><span class='w' style='width:{{c}}px'>x</span><span></span></div><ul><li>one {{b}}</li><li data-if='{{a}}==0'>two</li><li>three</li></ul><div class='bar'><div style='width:{{c}}%'></div></div><button data-toggle='side' data-key='4'>Side</button><button data-event='go' data-key='5'>Go {{a}}</button></main><aside id='side' hidden><b>{{a}}</b><button data-key='3'>x</button></aside><aside id='tooltip' hidden><span>h</span></aside></body>"
+const TREE_RULES:str = "body{margin:8px;font:14px sans-serif}[hidden]{display:none !important}main{width:60%}p{margin:4px 0}.a:hover{font-size:20px}.b+.grid{padding:6px;border:2px solid red}.grid{display:grid;grid-template-columns:auto 1fr auto;gap:4px}.grid span:empty{background:#0f0;height:9px}.w{background:#00f;transition:background-color 200ms linear}.grid:hover .w{background:#f0f}ul{margin:0;padding-left:20px}li:nth-child(odd){color:#c00}li:last-child{letter-spacing:1px}.bar{height:10px;overflow:hidden;background:#222}.bar div{height:10px;background:linear-gradient(90deg,#600,#f00);transition:width 300ms ease-out}main:has(li[hidden]) p{text-decoration:underline;padding-left:3px}button{display:inline-block;width:80px;height:30px}button[selected]{font-weight:bold}button:focus{outline:1px solid #fff}#side{position:absolute;right:0;top:0;width:200px;transform:rotate(3deg);animation:in 300ms ease-out both}#side b{float:left}#tooltip{position:absolute;bottom:0}@keyframes in{from{opacity:0;transform:translateX(40px)}to{opacity:1;transform:translateX(0px)}}"
+
+@timeout(ms: 60000)
+test "partial updates of mixed layouts and selectors equal full ones" (seed: u64) {
+    assert drive(TREE,TREE_RULES,["a","b","c"],0,seed,200)==""
+}
+
+test "a change leaves transitions elsewhere running" {
+    let .Some(p)=pair("<body data-render='gpu'><button data-key='1'>x</button><p>{{n}}</p></body>","body{margin:0}button{width:100px;height:40px;background:#000;transition:background-color 1s linear}button:hover{background:#fff}",["n"],0) else { assert false; return }
+    let ui=move p.quick
+    ui.update(Model {},10.0,10.0,0.0)
+    assert ui.pages[0].tracks.len()==1
+    ui.set("n","41")
+    ui.update(Model {},10.0,10.0,0.5)
+    assert ui.pages[0].tracks.len()==1 && ui.pages[0].tracks[0].start==0.0
+    ui.set("n","42")
+    ui.update(Model {},10.0,10.0,0.6)
+    assert ui.pages[0].tracks.is_empty()
+}
+
+test "rows out of sight cost no instances and take no clicks" {
+    let .Some(p)=pair(SHOP,SHOP_RULES,["coins","query","chosen"],500) else { assert false; return }
+    assert p.quick.draws<400
+    for _ in 0..3 { p.quick.update(Model {},480.0,300.0,0.5) }
+    assert p.quick.hit(480.0,300.0).is_some() && p.quick.wheel(480.0,300.0,false)
+    assert p.quick.pages[0].targets.len()>500
+}
+
+test "a placed panel measures shrunken contents again" {
+    // Six actions, cut down from a random run: the panel's height was settled between two changes.
+    assert replay(SHOP,SHOP_RULES,["coins","query","chosen"],6,[1579892904,794633427,861950912,221715161,906116048,765751100])==""
+}

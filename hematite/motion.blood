@@ -71,14 +71,62 @@ priv fn endpoint(st: css.Styles, id: u32, p: u16, offset: f64, ease: css.Easing)
     css.AnimFrame { offset, ease: ease.clone(), decls: css.Decls { items: [css.Decl { id: p, v: css.computed_value(st,id,p) }] } }
 }
 
-priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css.Styles, old: Vec<Track>, now: f64) -> Vec<Track> {
+/// Layout reads these through styles only.
+priv fn style_only(d: dom.Document, n: base.NodeId, name: base.Atom) -> bool {
+    if name == base.atom.STYLE || name == base.atom.CLASS || name == base.atom.ID || name == base.atom.HIDDEN { return true }
+    let text = d.atoms.text(name)
+    text.starts_with("data-") || text == "dragging" || text == "selected" && d.at(n).name != base.atom.OPTION
+}
+
+/// Bring styles, animations and the list for layout up to date with the logged changes.
+priv fn restyle(mut p: Page, whole: bool) {
+    let was = p.styles.of_node.clone()
+    let old: Option<css.Styles> = .None
+    if whole {
+        p.engine.clear_samples()
+        old = .Some(std.mem.replace(mut p.styles,p.engine.style_all(mut p.doc)))
+    } else {
+        for change in p.doc.changes {
+            match change {
+                // Only hover and focus, which are style.
+                .State { .. } => {}
+                .Text { target,.. } => p.touched.push(layout.Touched { node:target,at:target })
+                .Children { target,added,removed,.. } => {
+                    for n in added { p.touched.push(layout.Touched { node:n,at:target }) }
+                    for n in removed { p.touched.push(layout.Touched { node:n,at:target }) }
+                }
+                .Attr { target,name,.. } => { if !style_only(p.doc,target,name) { p.touched.push(layout.Touched { node:target,at:target }) } }
+            }
+        }
+        p.engine.restyle(mut p.doc,mut p.styles)
+        old = p.engine.take_old()
+    }
+    p.doc.changes.clear()
+    let next = if old is .Some(before) { tracks(mut p.engine,p.doc,p.styles,before,was,p.tracks,p.restart,p.clock,p.fresh) }
+        else { tracks(mut p.engine,p.doc,p.styles,p.styles,was,p.tracks,p.restart,p.clock,p.fresh) }
+    p.tracks = move next
+    p.restart.clear()
+}
+
+/// `was` gives the style of each node before the change, in `before`. A new
+/// page has no transitions: its first styles are where it starts.
+priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css.Styles, was: Vec<u32>, old: Vec<Track>, restart: Vec<base.NodeId>, now: f64, fresh: bool) -> Vec<Track> {
     let out: Vec<Track> = []
+    // Tracks are in node order, so one pass over both finds those of each node.
+    let from = 0u64
     for j in 0..doc.nodes.len() {
+        while from < old.len() && old[from].node.ix < j.to_u32() { from += 1 }
+        let to = from
+        while to < old.len() && old[to].node.ix == j.to_u32() { to += 1 }
+        let id = st.of_node[j]
+        let last = if j < was.len() { was[j] } else { css.NO_STYLE }
+        // The same slot in another pool can hold another style.
+        let same = st.epoch == before.epoch && id == last
+        if id == css.NO_STYLE || same && from == to && !fresh && restart.is_empty() { continue }
         if !(doc.nodes[j].kind is .Element) { continue }
         let node = base.NodeId { ix: j.to_u32() }
-        let id = st.of_node[j]
-        if id == css.NO_STYLE { continue }
         if css.has_animation(st,id) {
+            let again = restart.contains(node)
             let names = css.list_of(st,id,css.prop.ANIMATION_NAME)
             for i in 0..names.len() {
                 let .Some(rule) = e.keyframes(names[i]) else { continue }
@@ -86,7 +134,7 @@ priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css
                 if duration <= 0.0 { continue }
                 let count = nth(st,id,css.prop.ANIMATION_ITERATION_COUNT,i)
                 let start = now
-                for a in old { if a.node == node && a.name == names[i] && a.index == i { start = a.start } }
+                if !again { for k in from..to { if old[k].name == names[i] && old[k].index == i { start = old[k].start } } }
                 out.push(Track {
                     node, name: names[i].clone(), index: i, start, duration,
                     delay: seconds(nth(st,id,css.prop.ANIMATION_DELAY,i)),
@@ -98,16 +146,22 @@ priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css
                 })
             }
         }
-        let was = before.of_node[j]
-        if was == css.NO_STYLE || !css.has_transition(st,id) { continue }
-        for p in css.changed_props(before,was,st,id) {
+        let changed: Vec<u16> = []
+        if !fresh && !same && last != css.NO_STYLE { changed = css.changed_props(before,last,st,id) }
+        // What runs goes on, unless its value has changed again.
+        for k in from..to {
+            let a = old[k]
+            if a.property != 0 && now < a.start+a.delay+a.duration && !changed.contains(a.property) { out.push(a.clone()) }
+        }
+        if changed.is_empty() || !css.has_transition(st,id) { continue }
+        for p in changed {
             let .Some(i) = transition(st,id,p) else { continue }
             let duration = seconds(nth(st,id,css.prop.TRANSITION_DURATION,i))
             if duration <= 0.0 { continue }
             let ease = css.ease_named(nth(st,id,css.prop.TRANSITION_TIMING_FUNCTION,i))
             out.push(Track { node, property: p, start: now, duration,
                 delay: seconds(nth(st,id,css.prop.TRANSITION_DELAY,i)), fill: "backwards",
-                frames: [endpoint(before,was,p,0.0,ease),endpoint(st,id,p,1.0,ease)] })
+                frames: [endpoint(before,last,p,0.0,ease),endpoint(st,id,p,1.0,ease)] })
         }
     }
     out

@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - `ui.list` changes rows in place. It used to need a reload, which lost scrolling and focus and took 2.5 ms at best.
 - `data-virtual` gives elements only to the rows near the view, for lists of any length.
 - Scrolling, hover and other changes of colour skip layout. A reload keeps the fonts it has.
 - `ui.list_row(name,index,item)` changes one row without looking at the others.
 - Searching a list with `data-virtual` remembers the text of its rows, and only looks again at what matched as you type on.
+- A focused row that scrolls out of a `data-virtual` list has the focus when it is back.
 - Rows can use `data-if` with their own fields. `{{tokens}}` in row data are never expanded.
 
 ## 0.2.0 (2026-12-27)

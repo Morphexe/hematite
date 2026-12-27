@@ -1,0 +1,4 @@
+body { margin: 0; color: #fff1ef; font: 26px "Segoe UI", "DejaVu Sans", Arial, sans-serif; }
+section { position: absolute; left: 0; right: 0; top: 0; height: 320px; display: flex; align-items: center; justify-content: center; gap: 34px; background: #0c0205a0; }
+h1 { margin: 0; font-size: 92px; line-height: 104px; }
+p { margin: 0; color: #ffb9b9; }

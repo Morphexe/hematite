@@ -1,0 +1,129 @@
+namespace hematite
+
+/// Copy template children into their host. Arguments are text, never parsed markup.
+priv fn expand(mut d: dom.Document) -> bool {
+    let .Some(use) = d.atoms.find("data-use") else { return true }
+    let label = d.atoms.intern("data-label")
+    let key = d.atoms.intern("data-key")
+    let root = d.root
+    let count = d.nodes.len()
+    for i in 0..count {
+        let host = base.NodeId { ix:i.to_u32() }
+        let .Some(name) = d.attr(host,use) else { continue }
+        let .Some(id) = d.atoms.find(name) else { return false }
+        let template = d.by_id(root,id)
+        if template.is_none() || d.at(template).name != base.atom.TEMPLATE { return false }
+        let content = d.at(template).content
+        if content.is_none() || !d.is_connected(host) { return false }
+        let title = base.own(d.attr(host,label) ?? "")
+        let number = base.own(d.attr(host,key) ?? "")
+        let child = d.at(content).first
+        while child.is_some() {
+            let copy = d.clone_tree(child,root)
+            let n = copy
+            while n.is_some() {
+                if d.at(n).kind is .Text {
+                    let value = d.at(n).text.replace("{{label}}",title).replace("{{key}}",number)
+                    d.set_text(n,value)
+                }
+                n = d.next_in(n,copy)
+            }
+            d.append(host,copy)
+            child = d.at(child).next
+        }
+    }
+    true
+}
+
+priv fn focus(mut p: Page, n: base.NodeId) {
+    if p.focus == n { return }
+    if p.focus.is_some() { p.doc.nodes[p.focus.ix].flags &= 0xffff_ffff ^ dom.F_FOCUS }
+    p.focus = n
+    if n.is_some() { p.doc.nodes[n.ix].flags |= dom.F_FOCUS }
+    p.changed = true
+}
+
+priv fn activate(mut p: Page, t: Target) -> u64 {
+    if p.doc.has_attr(t.node,base.atom.DISABLED) { return 0 }
+    focus(mut p,t.node)
+    cue(mut p,t.node,"data-click-sound")
+    if p.doc.atoms.find("data-event") is .Some(a) && p.doc.attr(t.node,a) is .Some(name) { p.events.push(base.own(name)) }
+    if p.doc.atoms.find("data-toggle") is .Some(toggle) && p.doc.attr(t.node,toggle) is .Some(name) && p.doc.atoms.find(name) is .Some(id) {
+        let n = p.doc.by_id(p.doc.root,id)
+        if n.is_some() {
+            if p.doc.has_attr(n,base.atom.HIDDEN) { p.doc.remove_attr(n,base.atom.HIDDEN,.None) }
+            else { p.doc.set_attr(n,base.atom.HIDDEN,"") }
+            p.changed = true
+        }
+    }
+    t.key
+}
+
+pub fn Ui.press(mut ui: Ui,x:f32,y:f32) -> Option<u64> {
+    if ui.pages.is_empty() { return .None }
+    let .Some(t) = target(ui.pages[0],ui.header,x,y) else { focus(mut ui.pages[0],base.NO_NODE); return .None }
+    if ui.pages[0].doc.atoms.find("data-drag") is .Some(a) && ui.pages[0].doc.has_attr(t.node,a) {
+        let name=ui.pages[0].doc.atoms.intern("dragging")
+        ui.pages[0].doc.set_attr(t.node,name,"")
+        ui.pages[0].drag=t.node
+        ui.pages[0].changed=true
+        return .Some(0)
+    }
+    .Some(activate(mut ui.pages[0],t))
+}
+
+pub fn Ui.keyboard(mut ui: Ui, key:u64, reverse:bool) -> u64 {
+    if ui.editing() && key!=9 {
+        if key==13 || key==27 { focus(mut ui.pages[0],base.NO_NODE) }
+        return 0
+    }
+    if ui.pages.is_empty() || !(key == 9 || key == 13 || key == 32) { return key }
+    let items: Vec<Target> = []
+    let index = 0u64
+    for t in ui.pages[0].targets {
+        let d = ui.pages[0].doc
+        if d.has_attr(t.node,base.atom.DISABLED) { continue }
+        if t.key == 0 && attr(d,t.node,"data-edit").is_empty() && !(d.atoms.find("data-event") is .Some(e) && d.has_attr(t.node,e)) && !(d.atoms.find("data-toggle") is .Some(a) && d.has_attr(t.node,a)) { continue }
+        if t.node == ui.pages[0].focus { index = items.len()+1 }
+        items.push(t.clone())
+    }
+    if items.is_empty() { return key }
+    if key == 9 {
+        let i = if reverse { (if index == 0 { items.len() } else { index-1 }) + items.len() - 1 } else { index }
+        focus(mut ui.pages[0],items[i % items.len()].node)
+        ui.pages[0].seek_focus=true
+        return 0
+    }
+    if index == 0 { return key }
+    activate(mut ui.pages[0],items[index-1])
+}
+
+struct Anchor {
+    node: base.NodeId
+    xyz: [f32;3]
+    depth:f32=0.0
+    style: str
+}
+
+/// Screen-space labels anchored in world cells. Don't invalidate a static HUD
+/// just because the camera moved.
+pub fn Ui.project(mut ui: Ui, m: [f32;16], near: f32) {
+    if ui.pages.is_empty() || ui.pages[0].anchors.is_empty() { return }
+    for a in mut ui.pages[0].anchors {
+        let q = [0.0f32;4]
+        for j in 0..4 { q[j] = m[j]*a.xyz[0] + m[4+j]*a.xyz[1] + m[8+j]*a.xyz[2] + m[12+j] }
+        if a.depth != q[3] { a.depth=q[3]; ui.pages[0].changed=true }
+        let position = if q[3] < near || std.f32.abs(q[0]) > q[3] || std.f32.abs(q[1]) > q[3] {
+            "display:none"
+        } else {
+            let x = std.f32.round((q[0]/q[3]+1.0)*0.5*ui.pages[0].viewport.w).to_i32()
+            let y = std.f32.round((q[1]/q[3]+1.0)*0.5*ui.pages[0].viewport.h).to_i32()
+            "position:absolute;left:${x}px;top:${y}px"
+        }
+        let value = "${a.style};$position"
+        if (ui.pages[0].doc.attr(a.node,base.atom.STYLE) ?? "") != value {
+            ui.pages[0].doc.set_attr(a.node,base.atom.STYLE,value)
+            ui.pages[0].changed = true
+        }
+    }
+}

@@ -1,0 +1,506 @@
+/// Retained HTML HUD. A document swap is transactional; a clean frame only
+/// checks the model and pointer. The graphics queue never borrows DOM memory.
+namespace hematite
+
+@derive(Copy, Eq)
+pub struct Model {
+    pub key: u64 = 0
+    pub toggles: u64 = 0
+}
+
+struct Binding {
+    node: base.NodeId
+    attr: base.Atom
+    template: str
+}
+
+struct Target {
+    node: base.NodeId
+    rect: base.Rect
+    local:base.Rect
+    clip:base.Rect
+    box:u64
+    link:u64=0
+    animated:bool=false
+    key: u64
+    z: i32
+}
+
+struct Asset { path: str, bytes: Vec<u8> }
+
+struct Page {
+    plots:Vec<Plot> = []
+    gpu:bool=false
+    retained:Vec<layout.Tree> =[]
+    markup: str = ""
+    rules: str = ""
+    assets: Vec<Asset> = []
+    events: Vec<str> = []
+    drag:base.NodeId=base.NO_NODE
+    scroll:f32=0.0
+    seek_focus:bool=false
+    sounds:Vec<str> = []
+    rebind: bool = false
+    doc: dom.Document
+    engine: css.Engine
+    styles: css.Styles
+    viewport: base.Size
+    images: paint.Images
+    replaced: Map<u32,layout.Replaced>
+    cache: paint.Cache
+    bindings: Vec<Binding>
+    selected: base.Atom
+    tracks: Vec<Track> = []
+    targets: Vec<Target> = []
+    focus: base.NodeId = base.NO_NODE
+    changed: bool = false
+    anchors: Vec<Anchor>
+    hover: base.NodeId = base.NO_NODE
+    model: Model = Model {}
+    fresh: bool = true
+    playing: bool = false
+    clock: f64 = 0.0
+}
+
+pub struct Ui {
+    /// Folder of the document, its stylesheet, images and fonts.
+    pub directory: str = "ui"
+    pub document: str = "index.html"
+    pub stylesheet: str = "style.css"
+    pub font_files: Vec<str> = system_fonts()
+    /// Text shown in `#notice` after a drag changed the order.
+    pub reorder_notice: str = "Order updated"
+    /// Why the last reload kept the previous document; empty after success.
+    pub error: str = ""
+    pages: Vec<Page> = []
+    values: Vec<(str,str)> = []
+    lists:Vec<Items> = []
+    pub lists_changed:bool=false
+    pub heap_allocs:u64=0
+    fonts: fonts.FontDb = fonts.FontDb.new()
+    pub header: Vec<f32> = []
+    pub pixels: Vec<u8> = []
+    pub version: u64 = 0
+    pub profile: bool = false
+    pub atlas: Atlas = Atlas {}
+    pub epoch:u64=0
+    pub first:u32=0
+    pub draws:u32=0
+    pub samples:u64=0
+    pub plot_end:u64=0
+    pub clock:f32=0.0
+    pub layouts:u64=0
+    pub paints:u64=0
+    pub style_ns:u64=0
+    pub layout_ns:u64=0
+    pub draw_ns:u64=0
+}
+
+priv fn source(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read(path)).ok()?
+    let text = ""
+    if (try text.push_utf8(bytes)).is_err() { return .None }
+    .Some(move text)
+}
+
+priv fn action(doc: dom.Document, n: base.NodeId) -> Option<u64> {
+    let value = doc.attr(n, doc.atoms.find("data-key")?)?
+    if value.len() != 1 { return .None }
+    let key = value.byte(0)
+    if key >= '0' && key <= '9' || key >= 'A' && key <= 'Z' { return .Some(key.to_u64()) }
+    .None
+}
+
+/// Bind text or a CSS value without serializing or reparsing the DOM.
+pub fn Ui.set(mut ui: Ui, name: str, value: str) {
+    let token = "{{$name}}"
+    for item in mut ui.values {
+        if item.0 == token {
+            if item.1 == value { return }
+            item.1 = value.clone()
+            if !ui.pages.is_empty() { ui.pages[0].rebind = true }
+            return
+        }
+    }
+    ui.values.push((move token,value.clone()))
+    if !ui.pages.is_empty() { ui.pages[0].rebind = true }
+}
+
+pub fn Ui.take_events(mut ui: Ui) -> Vec<str> {
+    if ui.pages.is_empty() { return [] }
+    std.mem.replace(mut ui.pages[0].events,[])
+}
+
+/// Replace every known token once. Values are data: a token inside one stays text.
+priv fn fill(template: str, values: Vec<(str,str)>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < template.len() {
+        let found = false
+        if template.byte(i) == '{' {
+            for item in values {
+                if template[i..].starts_with(item.0) {
+                    out.push(item.1)
+                    i += item.0.len()
+                    found = true
+                    break
+                }
+            }
+        }
+        if found { continue }
+        let n = std.text.scalar_len(template.byte(i))
+        out.push(template[i..i+n])
+        i += n
+    }
+    out
+}
+
+priv fn bind(mut page: Page, model: Model, values: Vec<(str,str)>) {
+    for b in page.bindings {
+        let value = fill(b.template,values)
+        if b.attr == base.NO_ATOM {
+            if page.doc.at(b.node).text != value { page.doc.set_text(b.node,value) }
+        } else if page.doc.atoms.text(b.attr)=="data-if" { show(mut page.doc,b.node,condition(value)) }
+        else if (page.doc.attr(b.node,b.attr) ?? "")!=value { page.doc.set_attr(b.node,b.attr,value) }
+    }
+    for i in 0..page.doc.nodes.len() {
+        let n = base.NodeId { ix: i.to_u32() }
+        let .Some(k) = action(page.doc,n) else { continue }
+        let on = k == model.key || k >= 'A' && model.toggles & (1u64 << (k - 'A')) != 0
+        if on && !page.doc.has_attr(n,page.selected) { page.doc.set_attr(n,page.selected,"") }
+        if !on && page.doc.has_attr(n,page.selected) { page.doc.remove_attr(n,page.selected,.None) }
+    }
+    page.model = model
+    page.rebind = false
+}
+
+/// The place and kind of the first brace without a partner, or nothing.
+priv fn unbalanced(rules: str) -> str {
+    let stack: Vec<u64> = []
+    let error = ""
+    let offset = 0u64
+    for t in css.tokenize(rules).toks {
+        if t.kind is .LBrace { stack.push(t.from.to_u64()) }
+        if t.kind is .RBrace {
+            if (try stack.pop()).is_err() { error = "unexpected closing brace"; offset = t.from.to_u64(); break }
+        }
+    }
+    if error.is_empty() && !stack.is_empty() { offset = stack[stack.len()-1]; error = "unclosed block" }
+    if error.is_empty() { return "" }
+    let line = 1u64
+    let col = 1u64
+    for i in 0..offset {
+        if rules.byte(i) == '\n' { line += 1; col = 1 } else { col += 1 }
+    }
+    "$line:$col: $error"
+}
+
+priv fn compile(markup: str, rules: str, width: u32, height: u32) -> Option<Page> {
+    compile_lists(markup,rules,width,height,[])
+}
+
+priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>) -> Option<Page> {
+    if !markup.trim().ends_with(">") { return .None }
+    if !unbalanced(rules).is_empty() { return .None }
+    let doc = if markup.contains("xmlns=\"http://www.w3.org/1999/xhtml\"") {
+        (try html.parse_xml_checked(markup)).ok()?
+    } else { html.parse_text(markup,html.Options { charset: "utf-8" }) }
+    if !each(mut doc,lists) || !expand(mut doc) { return .None }
+    let anchors: Vec<Anchor> = []
+    let world = doc.atoms.intern("data-world")
+    let sheets: Vec<css.Sheet> = []
+    let bindings: Vec<Binding> = []
+    let content = false
+    let key = doc.atoms.intern("data-key")
+    for i in 0..doc.nodes.len() {
+        let n = base.NodeId { ix: i.to_u32() }
+        if !doc.is_connected(n) { continue }
+        let el = doc.at(n)
+        if el.kind is .Text && el.text.contains("{{") {
+            bindings.push(Binding { node:n, attr:base.NO_ATOM, template:el.text.clone() })
+        }
+        if !(el.kind is .Element) { continue }
+        if el.name == base.atom.STYLE { sheets.push(css.parse_sheet(doc.text_content(n),"")); continue }
+        if el.name != base.atom.HTML && el.name != base.atom.BODY && el.name != base.atom.HEAD { content = true }
+        if doc.attr(n,world) is .Some(coords) {
+            let xyz: Vec<f32> = []
+            let values = base.own(coords)
+            for field in values.split(" ") {
+                if !field.is_empty() { xyz.push((try std.num.parse_f64(field)).ok()?.to_f32()) }
+            }
+            if xyz.len() != 3 { return .None }
+            anchors.push(Anchor { node:n,xyz:[xyz[0],xyz[1],xyz[2]],style:base.own(doc.attr(n,base.atom.STYLE) ?? "") })
+        }
+        if doc.has_attr(n,key) && action(doc,n).is_none() { return .None }
+        for a in el.attrs {
+            if a.value.contains("{{") { bindings.push(Binding { node:n, attr:a.name, template:a.value.clone() }) }
+        }
+    }
+    if !content { return .None }
+    let sheet = css.parse_sheet(rules,"")
+    if sheet.rules.is_empty() && sheets.is_empty() { return .None }
+    sheets.push(move sheet)
+    let viewport = base.Size { w:width.to_f32(),h:height.to_f32() }
+    let engine = css.Engine.new(css.Media { width:viewport.w,height:viewport.h })
+    engine.set_sheets(move sheets)
+    let selected = doc.atoms.intern("selected")
+    let styles = engine.style_all(mut doc)
+    let body = doc.find(doc.root,base.atom.BODY)
+    let gpu = attr(doc,body,"data-render")=="gpu"
+    .Some(Page { gpu,doc:move doc, engine:move engine, styles:move styles, viewport, selected,
+        bindings:move bindings, anchors:move anchors, images:paint.Images.new(), replaced:Map.new(), cache:paint.Cache.new() })
+}
+
+priv fn unchanged(p: Page, markup: str, rules: str, w:u32, h:u32) -> bool needs { std.sys.Fs } {
+    if p.viewport.w != w.to_f32() || p.viewport.h != h.to_f32() || p.markup != markup || p.rules != rules { return false }
+    for asset in p.assets {
+        let .Some(bytes) = (try std.sys.Fs.read(asset.path)).ok() else { return false }
+        if !bytes.view_of().eq(asset.bytes) { return false }
+    }
+    true
+}
+
+priv fn resources(mut p: Page, mut db: fonts.FontDb, directory: str) -> str needs { std.sys.Fs } {
+    for i in 0..p.doc.nodes.len() {
+        let n = base.NodeId { ix:i.to_u32() }
+        let font = p.doc.at(n).name == base.atom.LINK && (p.doc.attr(n,base.atom.AS) ?? "") == "font"
+        if !font && p.doc.at(n).name != base.atom.IMG { continue }
+        if !p.doc.is_connected(n) { continue }
+        let .Some(src) = p.doc.attr(n,if font { base.atom.HREF } else { base.atom.SRC }) else { return "an image or font has no source" }
+        if src.contains("..") || src.contains(":") || src.contains("\\") || src.starts_with("/") { return "$src: only paths inside the UI folder are allowed" }
+        let path = "$directory/$src"
+        let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return "$src: cannot read file" }
+        p.assets.push(Asset { path:path.clone(),bytes:bytes.clone() })
+        if font { db.add_file(path,move bytes); continue }
+        let pic = if src.ends_with(".svg") {
+            let svg = ""
+            if (try svg.push_utf8(bytes)).is_err() { return "$src: not UTF-8" }
+            let .Some(d) = (try html.parse_xml_checked(svg)).ok() else { return "$src: invalid SVG" }
+            paint.Picture.Vector(move d)
+        } else {
+            paint.probe(move bytes)
+        }
+        if pic is .Broken { return "$src: unsupported or damaged image" }
+        p.replaced.insert(n.ix,pic.natural())
+        let index = p.images.add_node(n,move pic)
+        p.images.by_url.insert(base.own(src),index)
+    }
+    ""
+}
+
+/// Topmost control under a point. Containment and reverse stacking order are
+/// adapted from RmlUi (MIT), see THIRD-PARTY.md.
+priv fn target(p: Page, data:Vec<f32>, x: f32, y: f32) -> Option<Target> {
+    let i = p.targets.len()
+    while i > 0 {
+        i -= 1
+        if moving_hit(p.targets[i],data,p.clock.to_f32(),x,y) { return .Some(p.targets[i].clone()) }
+    }
+    .None
+}
+
+pub fn Ui.pick(ui: Ui, x: f32, y: f32) -> base.NodeId {
+    if !ui.pages.is_empty() && target(ui.pages[0],ui.header,x,y) is .Some(t) { return t.node }
+    base.NO_NODE
+}
+
+pub fn Ui.hit(ui: Ui, x: f32, y: f32) -> Option<u64> {
+    if ui.pages.is_empty() { return .None }
+    .Some(target(ui.pages[0],ui.header,x,y)?.key)
+}
+
+priv fn hover(mut d: dom.Document, node: base.NodeId, on: bool) {
+    let n = node
+    while n.is_some() {
+        if on { d.nodes[n.ix].flags |= dom.F_HOVER }
+        else { d.nodes[n.ix].flags &= 0xffff_ffff ^ dom.F_HOVER }
+        n = d.at(n).parent
+    }
+}
+
+priv fn clipped(tree: layout.Tree, st: css.Styles, parent: u32, box: base.Rect, viewport: base.Rect) -> base.Rect {
+    let rect = box.intersect(viewport)
+    let at = parent
+    while at != layout.NONE && !rect.is_empty() {
+        let b = tree.boxes[at]
+        if b.style < st.pool.len() {
+            let s = st.pool[b.style]
+            if !(s.overflow_x is .Visible) || !(s.overflow_y is .Visible) {
+                let r = paint.transformed_bounds(tree,st,at)
+                let clip = r
+                if s.overflow_x is .Visible { clip.x = rect.x; clip.w = rect.w }
+                if s.overflow_y is .Visible { clip.y = rect.y; clip.h = rect.h }
+                rect = rect.intersect(clip)
+            }
+        }
+        at = b.parent
+    }
+    rect
+}
+
+priv fn bounds(mut p: Page, tree: layout.Tree, mut header: Vec<f32>) -> base.Rect {
+    let viewport = base.Rect { x:0.0,y:0.0,w:p.viewport.w,h:p.viewport.h }
+    let area = base.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    p.targets.clear()
+    header.clear()
+    for _ in 0..8 { header.push(0.0) }
+    let event = p.doc.atoms.find("data-event") ?? base.NO_ATOM
+    let block = p.doc.atoms.find("data-block") ?? base.NO_ATOM
+    let toggle = p.doc.atoms.find("data-toggle") ?? base.NO_ATOM
+    let shader = p.doc.atoms.find("data-shader") ?? base.NO_ATOM
+    for i in 0..tree.boxes.len() {
+        let b = tree.boxes[i]
+        let n = b.node
+        if n.is_none() || b.style >= p.styles.pool.len() { continue }
+        let el = p.doc.at(n)
+        let style = p.styles.pool[b.style]
+        let font = p.styles.texts[style.text]
+        if !(font.visibility is .Visible) { continue }
+        if el.name == base.atom.HTML || el.name == base.atom.BODY {
+            if style.background.a > 0 { area = viewport }
+            continue
+        }
+        let r = paint.transformed_bounds(tree,p.styles,i.to_u32())
+        if r.is_empty() { continue }
+        area = area.union(r)
+        for shadow in style.box_shadows {
+            let d = shadow.spread + shadow.blur * 2.0
+            area = area.union(base.Rect { x:r.x+shadow.dx-d,y:r.y+shadow.dy-d,w:r.w+2.0*d,h:r.h+2.0*d })
+        }
+        if !(el.kind is .Element) { continue }
+        let blur: f32 = 0.0
+        for f in style.backdrop_filters { if f is .Blur(v) { blur = v } }
+        let shader_id: f32 = if p.doc.attr(n,shader) is .Some(name) && name == "scanline" { 1.0 } else { 0.0 }
+        if blur > 0.0 || shader_id > 0.0 {
+            let radius = if style.radius[0].x is .Px(px) { px } else { 0.0 }
+            for v in [r.x,r.y,r.w,r.h,blur,radius,shader_id,0.0] { header.push(v) }
+        }
+        if !font.pointer_events { continue }
+        let key = action(p.doc,n)
+        if key.is_some() || el.name == base.atom.NAV || el.name == base.atom.BUTTON || p.doc.has_attr(n,block) || p.doc.has_attr(n,toggle) || p.doc.has_attr(n,event) || !attr(p.doc,n,"data-edit").is_empty() {
+            let rect = clipped(tree,p.styles,b.parent,r,viewport)
+            if rect.is_empty() && !(p.doc.atoms.find("data-drag") is .Some(a) && p.doc.has_attr(n,a)) { continue }
+            p.targets.push(Target { node:n,rect,box:i,local:tree.page_rect(i.to_u32()),clip:clipped(tree,p.styles,b.parent,viewport,viewport),key:if p.doc.has_attr(n,base.atom.DISABLED) { 0 } else { key ?? 0 },z:style.z_index ?? 0 })
+        }
+    }
+    p.targets.sort_by { a,b => if a.z < b.z { Ordering.Less } else if a.z > b.z { Ordering.Greater } else { Ordering.Equal } }
+    let clip = area.intersect(viewport)
+    if clip.is_empty() { return clip }
+    let x = std.f32.floor(clip.x)
+    let y = std.f32.floor(clip.y)
+    header[0] = x
+    header[1] = y
+    header[2] = std.f32.ceil(clip.right()) - x
+    header[3] = std.f32.ceil(clip.bottom()) - y
+    header[4] = (header.len()/8-1).to_f32()
+    base.Rect { x,y,w:header[2],h:header[3] }
+}
+
+pub fn Ui.update(mut ui: Ui, model: Model, x: f32, y: f32, dt: f64) {
+    if ui.pages.is_empty() { return }
+    ui.pages[0].clock += dt
+    ui.clock = ui.pages[0].clock.to_f32()
+    let over = if target(ui.pages[0],ui.header,x,y) is .Some(t) { t.node } else { base.NO_NODE }
+    let dirty = ui.pages[0].fresh || ui.pages[0].rebind || ui.pages[0].changed || ui.pages[0].model != model || ui.pages[0].hover != over
+    if !dirty && !ui.pages[0].playing { return }
+    let heap=if ui.profile { std.perf.heap_allocs() } else { 0 }
+    let page = (try ui.pages.pop()).ok() ?? return
+    let start=if ui.profile { std.perf.now_ns() } else { 0 }
+    if dirty {
+        if page.fresh || page.rebind || page.model != model { bind(mut page,model,ui.values) }
+        if page.hover != over {
+            hover(mut page.doc,page.hover,false)
+            hover(mut page.doc,over,true)
+            cue(mut page,over,"data-hover-sound")
+            tooltip(mut page,over)
+            page.hover = over
+        }
+        page.engine.clear_samples()
+        let plain = page.engine.style_all(mut page.doc)
+        page.tracks = tracks(mut page.engine,page.doc,plain,if page.fresh { plain } else { page.styles },page.tracks,page.clock)
+        page.styles = move plain
+        page.fresh = false
+        page.changed = false
+    }
+    if !page.gpu && !page.tracks.is_empty() {
+        page.playing = sample(mut page.engine,page.tracks,page.clock)
+        page.styles = page.engine.style_all(mut page.doc)
+    } else { page.playing = false }
+    let styled=if ui.profile { std.perf.now_ns() } else { 0 }
+    let opts=layout.Options { viewport:page.viewport,retain:true }
+    let tree=if (try page.retained.pop()).ok() is .Some(old) {
+        old.relayout(page.doc,page.styles,mut ui.fonts,page.replaced,opts)
+        move old
+    } else { layout.run(page.doc,page.styles,mut ui.fonts,page.replaced,opts) }
+    scroll(mut page,mut tree)
+    ui.layouts+=1
+    let laid=if ui.profile { std.perf.now_ns() } else { 0 }
+    let clip = bounds(mut page,tree,mut ui.header)
+    ui.draws=0
+    ui.plot_end=0
+    ui.first=0
+    if page.gpu {
+        ui.pixels.clear()
+        ui.first=build_list(mut page,tree,mut ui.fonts,mut ui.atlas,mut ui.header)
+        for plot in page.plots { if plot.offset!=0 { ui.plot_end=std.num.max(ui.plot_end,plot.offset+4+plot.values.len()) } }
+        ui.draws=((ui.header.len()/4-ui.first.to_u64())/8).to_u32()
+    } else if clip.is_empty() { ui.pixels.clear() }
+    else {
+        ui.paints+=1
+        let bitmap = paint.render_with(mut page.cache,tree,page.doc,page.styles,mut ui.fonts,page.images,
+            paint.Options { clip,backdrop:base.TRANSPARENT })
+        ui.header[2] = bitmap.w.to_f32()
+        ui.header[3] = bitmap.h.to_f32()
+        ui.pixels = move bitmap.px
+    }
+    page.retained.push(move tree)
+    if ui.profile { ui.heap_allocs+=std.perf.heap_allocs()-heap; ui.style_ns+=styled-start; ui.layout_ns+=laid-styled; ui.draw_ns+=std.perf.now_ns()-laid }
+    ui.version += 1
+    ui.pages.push(move page)
+}
+
+/// Candidate text fonts. Files that do not exist are skipped, and a small
+/// built-in Latin font covers a machine that has none of them.
+pub fn system_fonts() -> Vec<str> {
+    [
+        "C:/Windows/Fonts/segoeui.ttf","C:/Windows/Fonts/segoeuib.ttf","C:/Windows/Fonts/consola.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf","/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+    ]
+}
+
+/// Load the document, or keep the previous one. Returns whether the files on
+/// disk are now in use; when they are not, `error` says why. `epoch` changes
+/// only when a new document replaced the old one.
+pub fn Ui.reload(mut ui: Ui, w: u32, h: u32) -> bool needs { std.sys.Fs } {
+    let page_path="${ui.directory}/${ui.document}"
+    let rules_path="${ui.directory}/${ui.stylesheet}"
+    ui.error=""
+    let .Some(markup)=source(page_path) else { ui.error="$page_path: cannot read UTF-8 text"; return false }
+    let .Some(rules)=source(rules_path) else { ui.error="$rules_path: cannot read UTF-8 text"; return false }
+    if !ui.lists_changed && !ui.pages.is_empty() && unchanged(ui.pages[0],markup,rules,w,h) { return true }
+    ui.lists_changed=false
+    let braces=unbalanced(rules)
+    if !braces.is_empty() { ui.error="$rules_path:$braces"; return false }
+    let .Some(next)=compile_lists(markup,rules,w,h,ui.lists) else {
+        ui.error="$page_path: invalid document, template, data-key or data-world"
+        return false
+    }
+    let db=fonts.FontDb.new()
+    let missing=resources(mut next,mut db,ui.directory)
+    if !missing.is_empty() { ui.error="$page_path: $missing"; return false }
+    next.markup=move markup
+    next.rules=move rules
+    for file in ui.font_files {
+        if (try std.sys.Fs.read(file)).ok() is .Some(bytes) { db.add_file(file,move bytes) }
+    }
+    ui.epoch+=1
+    ui.atlas=Atlas {}
+    ui.fonts=move db
+    ui.pages.clear()
+    ui.pages.push(move next)
+    true
+}

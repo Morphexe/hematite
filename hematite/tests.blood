@@ -1,0 +1,214 @@
+namespace hematite
+
+const MARKUP: str = "<!doctype html><body><nav><button data-key='2'><span>{{tool}}</span></button><button data-key='1'>TNT</button></nav></body>"
+const RULES: str = "body{margin:0}nav{display:grid;grid-template-columns:100px 100px;position:absolute;left:210px;bottom:20px;gap:10px;padding:5px}button{appearance:none;border:0;width:100px;height:40px;background:#101010;color:white}button:hover{background:#222}button[selected]{background:#ff8000}"
+
+test "nested grid routes re-ordered tools, blocks gaps and retains idle paint" {
+    let .Some(page) = compile(MARKUP,RULES,640,360) else { assert false; return }
+    let ui = Ui { pages:[move page] }
+    ui.update(Model {},0.0,0.0,0.0)
+    assert ui.hit(220.0,300.0) == .Some('2')
+    assert ui.hit(320.0,300.0) == .Some(0)
+    assert ui.hit(400.0,300.0) == .Some('1')
+    assert ui.hit(320.0,341.0).is_none()
+    assert ui.hit(209.0,310.0).is_none()
+    ui.update(Model {},220.0,300.0,0.0)
+    let version = ui.version
+    ui.update(Model {},250.0,305.0,0.1)
+    assert version == ui.version
+    ui.set("tool","Laser")
+    ui.update(Model { key:'2' },250.0,305.0,0.1)
+    assert version != ui.version
+    let d = ui.pages[0].doc
+    assert d.text_content(d.root).contains("Laser")
+    assert !ui.pixels.is_empty()
+}
+
+test "incomplete edits and unbound keys cannot replace the last usable UI" {
+    assert compile(MARKUP, "$RULES button { color: red;", 640, 360).is_none()
+    assert compile("<nav xmlns=\"http://www.w3.org/1999/xhtml\">", RULES, 640, 360).is_none()
+    assert compile(MARKUP, "button {", 640, 360).is_none()
+    assert compile(MARKUP.replace("2", "?"), RULES, 640, 360).is_none()
+}
+
+test "CSS keyframes move hit regions and stop repainting after the last frame" {
+    let rules = "$RULES nav { animation: slide 1s linear forwards } @keyframes slide { from { transform:translateX(0px) } to { transform:translateX(100px) } }"
+    let .Some(page) = compile(MARKUP,rules,640,360) else { assert false; return }
+    let ui = Ui { pages:[move page] }
+    ui.update(Model {},0.0,0.0,0.0)
+    assert ui.hit(220.0,300.0) == .Some('2')
+    ui.update(Model {},0.0,0.0,0.5)
+    assert ui.hit(220.0,300.0).is_none()
+    assert ui.hit(270.0,300.0) == .Some('2')
+    ui.update(Model {},0.0,0.0,0.5)
+    assert ui.hit(270.0,300.0).is_none()
+    let version = ui.version
+    ui.update(Model {},0.0,0.0,1.0)
+    assert ui.version == version
+}
+
+test "a bound style interpolates width, then settles at the new model" {
+    let .Some(page) = compile("<div data-key='P' style='width:{{percent}}'></div>","body{margin:0}div{height:20px;transition:width 1s linear}",500,300) else { assert false; return }
+    let ui = Ui { pages:[move page] }
+    ui.set("percent","20%")
+    ui.update(Model {},0.0,40.0,0.0)
+    assert ui.hit(110.0,5.0).is_none()
+    ui.set("percent","100%")
+    let m = Model {}
+    ui.update(m,0.0,40.0,0.0)
+    ui.update(m,0.0,40.0,0.5)
+    assert ui.hit(290.0,5.0) == .Some('P')
+    assert ui.hit(310.0,5.0).is_none()
+    ui.update(m,0.0,40.0,0.5)
+    assert ui.hit(490.0,5.0) == .Some('P')
+}
+
+test "template arguments are text; mouse and keyboard dispatch the same actions" {
+    let markup = "<template id='t'><span>{{label}}</span></template><nav><button data-key='2' data-use='t' data-label='Cut &amp; drill'></button><button data-toggle='panel'>Show</button></nav><aside id='panel' hidden data-key='P'></aside>"
+    let .Some(page) = compile(markup,"$RULES aside{width:20px;height:20px}",640,360) else { assert false; return }
+    let ui = Ui { pages:[move page] }
+    ui.update(Model {},0.0,0.0,0.0)
+    let d = ui.pages[0].doc
+    assert d.text_content(d.root).contains("Cut & drill")
+    assert ui.press(220.0,300.0) == .Some('2')
+    assert ui.keyboard(13,false) == '2'
+    assert ui.hit(10.0,10.0).is_none()
+    assert ui.keyboard(9,false) == 0
+    assert ui.keyboard(32,false) == 0
+    ui.update(Model {},0.0,0.0,0.0)
+    assert ui.hit(10.0,10.0) == .Some('P')
+    assert ui.keyboard(9,true) == 0
+    assert ui.keyboard(32,false) == '2'
+}
+
+test "projected controls move with the camera and disappear behind it" {
+    let .Some(page) = compile("<div data-world='0 0 1' data-key='L'></div>","body{margin:0} div{width:50px;height:20px}",640,360) else { assert false; return }
+    let ui = Ui { pages:[move page] }
+    let matrix:[f32;16] = [0.0;16]
+    matrix[11] = 1.0
+    ui.project(matrix,0.1)
+    ui.update(Model {},0.0,0.0,0.0)
+    assert ui.hit(325.0,185.0) == .Some('L')
+    matrix[11] = -1.0
+    ui.project(matrix,0.1)
+    ui.update(Model {},0.0,0.0,0.0)
+    assert ui.hit(325.0,185.0).is_none()
+}
+
+test "custom bindings are text and named events drain once" {
+    let .Some(page) = compile("<button data-event='equip'>{{item}}</button>","body{margin:0}button{width:100px;height:40px}",640,360) else { assert false; return }
+    let ui = Ui { pages:[move page] }
+    ui.set("item","<Blade>")
+    ui.update(Model {},0.0,100.0,0.0)
+    let d = ui.pages[0].doc
+    assert d.text_content(d.root).contains("<Blade>")
+    let version = ui.version
+    ui.set("item","<Blade>")
+    ui.update(Model {},0.0,100.0,0.0)
+    assert version == ui.version
+    assert ui.press(20.0,20.0) == .Some(0)
+    assert ui.take_events()[0] == "equip"
+    assert ui.take_events().is_empty()
+}
+
+test "a clipped control leaves the rest of the world clickable" {
+    let .Some(page) = compile("<section><button data-key='1'>TNT</button></section>","body{margin:0}section{width:50px;overflow:hidden}button{width:100px;height:40px}",640,360) else { assert false; return }
+    let ui = Ui { pages:[move page] }
+    ui.update(Model {},0.0,100.0,0.0)
+    assert ui.hit(30.0,20.0) == .Some('1')
+    assert ui.hit(60.0,20.0).is_none()
+}
+
+test "GPU keyframes move picking without relayout or CPU painting" {
+    let rules="$RULES nav { animation: slide 1s linear forwards } @keyframes slide { from { transform:translateX(0px) } to { transform:translateX(100px) } }"
+    let .Some(page)=compile(MARKUP.replace("<body>","<body data-render='gpu'>"),rules,640,360) else { assert false; return }
+    let ui=Ui { pages:[move page] }
+    ui.update(Model {},0.0,0.0,0.0)
+    let version=ui.version
+    assert ui.draws>0 && ui.pixels.is_empty()
+    assert ui.hit(220.0,300.0)==.Some('2')
+    ui.update(Model {},0.0,0.0,0.5)
+    assert ui.hit(220.0,300.0).is_none()
+    assert ui.hit(270.0,300.0)==.Some('2')
+    ui.update(Model {},0.0,0.0,0.5)
+    assert ui.hit(270.0,300.0).is_none()
+    assert ui.version==version && ui.layouts==1 && ui.paints==0
+}
+
+test "list templates reorder, filter, edit and emit events without leaking through" {
+    let html_text="<body data-render='gpu'><template id='tools'><button data-drag data-filter='q' data-key='{{item.key}}'>{{item.title}}</button></template><button data-edit='q'>{{q}}</button><div data-click-sound='select' data-block data-each='tools'></div><aside data-if='{{q}}==x' data-event='reset'></aside></body>"
+    let rules="body{margin:0}button,aside{display:block;width:100px;height:40px} [hidden]{display:none !important}"
+    let rows:Vec<Item> = [Item { key:"1",title:"Red" },Item { key:"2",title:"Box" }]
+    let .Some(page)=compile_lists(html_text,rules,400,300,[Items { name:"tools",rows:move rows }]) else { assert false; return }
+    let ui=Ui { pages:[move page] }
+    ui.set("q","")
+    ui.update(Model {},300.0,250.0,0.0)
+    assert ui.press(10.0,50.0)==.Some(0)
+    assert ui.release(10.0,90.0)==0
+    ui.update(Model {},300.0,250.0,0.0)
+    assert ui.hit(10.0,50.0)==.Some('2')
+    assert ui.press(10.0,50.0)==.Some(0)
+    assert ui.release(10.0,50.0)=='2'
+    assert ui.take_sounds()[0]=="select"
+    assert ui.press(10.0,10.0)==.Some(0)
+    assert ui.editing() && ui.keyboard('X',false)==0
+    ui.character('x')
+    ui.update(Model {},300.0,250.0,0.0)
+    assert ui.hit(10.0,90.0)==.Some(0)
+    ui.character(8)
+    ui.update(Model {},300.0,250.0,0.0)
+    assert ui.hit(10.0,90.0)==.Some('1')
+}
+
+test "chart samples wrap without relayout and remove an expired peak" {
+    let .Some(page)=compile("<body data-render='gpu'><div data-chart='fps'></div></body>","div{width:3px;height:10px}",640,360) else { assert false; return }
+    let ui=Ui { pages:[move page] }
+    ui.update(Model {},0.0,0.0,0.0)
+    let version=ui.version
+    for value in [9.0f32,2.0,3.0,4.0] {
+        ui.sample("fps",value)
+        ui.update(Model {},0.0,0.0,0.0)
+    }
+    let p=ui.pages[0].plots[0]
+    assert p.next==1 && p.used==3 && p.peak==4.0
+    assert ui.header[p.offset+4]==4.0 && ui.header[p.offset+5]==2.0
+    assert ui.version==version && ui.layouts==1 && ui.paints==0
+    ui.pages[0].changed=true
+    ui.update(Model {},0.0,0.0,0.0)
+    assert ui.pages[0].plots[0].next==1 && ui.pages[0].plots[0].peak==4.0
+}
+
+test "bound values are data and never expand again" {
+    let .Some(page)=compile("<p>{{name}} {{title}} {{unknown}}</p>","p{margin:0}",640,360) else { assert false; return }
+    let ui=Ui { pages:[move page] }
+    ui.set("name","{{title}}")
+    ui.set("title","Zażółć")
+    ui.update(Model {},0.0,0.0,0.0)
+    let d=ui.pages[0].doc
+    assert d.text_content(d.root).contains("{{title}} Zażółć {{unknown}}")
+}
+
+test "a broken stylesheet reports the line and column" {
+    assert unbalanced("a { color:red }\nb {")=="2:3: unclosed block"
+    assert unbalanced("a {}\n }")=="2:2: unexpected closing brace"
+    assert unbalanced("a { b:c }").is_empty()
+}
+
+test "a failed reload names the cause and keeps the last document" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("ui")?
+        std.sys.Fs.write("ui/index.html",std.bytes.of_str("<p>One</p>"))?
+        std.sys.Fs.write("ui/style.css",std.bytes.of_str("p{margin:0}"))?
+        let ui=Ui {}
+        assert ui.reload(320,200) && ui.epoch==1 && ui.error.is_empty()
+        assert ui.reload(320,200) && ui.epoch==1
+        std.sys.Fs.write("ui/style.css",std.bytes.of_str("p{"))?
+        assert !ui.reload(320,200) && ui.error=="ui/style.css:1:2: unclosed block"
+        std.sys.Fs.write("ui/style.css",std.bytes.of_str("p{margin:0}"))?
+        std.sys.Fs.write("ui/index.html",std.bytes.of_str("<img src='../secret.png'>"))?
+        assert !ui.reload(320,200) && ui.error.contains("only paths inside")
+        ui.update(Model {},0.0,0.0,0.0)
+        let d=ui.pages[0].doc
+        assert ui.epoch==1 && d.text_content(d.root).contains("One")
+    }
+}

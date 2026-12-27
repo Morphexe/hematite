@@ -1,0 +1,28 @@
+<!doctype html>
+<body data-render="gpu">
+<section class="hero">
+    <div class="level">27</div>
+    <div class="bars">
+        <strong>Countess Ilona</strong>
+        <div class="bar"><div class="health" style="width: {{health}}%"></div></div>
+        <div class="bar thin"><div class="mana" style="width: {{mana}}%"></div></div>
+    </div>
+</section>
+<section class="boss" data-if="{{boss}}!=0">
+    <strong>The Pale Hunter</strong>
+    <div class="bar"><div class="wound" style="width: {{boss}}%"></div></div>
+</section>
+<section class="quest">
+    <h2>The Crimson Hunt</h2>
+    <p><i class="{{candles}}"></i>Snuff the three candles</p>
+    <p><i class="{{hunter}}"></i>Drain the Pale Hunter</p>
+</section>
+<section class="victory" data-if="{{boss}}==0"><h1>Hunter drained</h1><span>The night is yours</span></section>
+<nav data-block>
+    <button data-key="1" data-tip="Rend: opens a bleeding wound"><img src="blade.svg" width="34" height="34" alt=""><b>1</b></button>
+    <button data-key="2" data-tip="Bloodfire: boils for 6 seconds"><img src="flame.svg" width="34" height="34" alt=""><b>2</b></button>
+    <button data-key="3" data-tip="Clot: absorbs the next hit"><img src="shield.svg" width="34" height="34" alt=""><b>3</b></button>
+    <button data-key="4" data-event="drink" data-tip="Vial: restores 50% blood"><img src="vial.svg" width="34" height="34" alt=""><b>4</b></button>
+</nav>
+<aside id="tooltip" hidden><span>Hint</span></aside>
+</body>

@@ -1,0 +1,31 @@
+{
+  "width": 960, "height": 540, "scene": "scene.jpg",
+  "bindings": {"health": "82", "mana": "90", "boss": "70", "candles": "done", "hunter": ""},
+  "steps": [
+    {"select": "1"},
+    {"advance": 900},
+    {"inspect": "nav button", "expect": {"count": 4}},
+    {"hover": "[data-key='1']"},
+    {"inspect": "#tooltip", "expect": {"visible": true, "contains": "Rend"}},
+    {"advance": 700},
+    {"click": "[data-key='2']", "expect": {"key": 50}},
+    {"select": "2"},
+    {"set": {"mana": "62"}},
+    {"set": {"boss": "38"}},
+    {"advance": 900},
+    {"set": {"health": "31"}},
+    {"advance": 800},
+    {"click": "[data-event='drink']", "expect": {"events": ["drink"], "key": 52}},
+    {"set": {"health": "81"}},
+    {"advance": 900},
+    {"click": "[data-key='2']"},
+    {"set": {"mana": "34"}},
+    {"set": {"boss": "4"}},
+    {"advance": 650},
+    {"set": {"hunter": "done"}},
+    {"set": {"boss": "0"}},
+    {"inspect": ".boss", "expect": {"visible": false}},
+    {"advance": 1900},
+    {"inspect": ".victory", "expect": {"visible": true, "contains": "Hunter drained"}}
+  ]
+}

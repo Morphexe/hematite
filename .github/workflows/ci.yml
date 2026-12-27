@@ -1,0 +1,52 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  BLOOD_VERSION: 0.0.23
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: linux-x86_64.tar.gz
+          - os: windows-2025
+            archive: windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          gh release download "v$BLOOD_VERSION" -R anomalyco/blood -p "blood-$BLOOD_VERSION-${{ matrix.archive }}" -p SHA256SUMS.txt
+          grep " blood-$BLOOD_VERSION-${{ matrix.archive }}\$" SHA256SUMS.txt | sha256sum -c -
+          case "${{ matrix.archive }}" in *.zip) 7z x -y ./*.zip >/dev/null ;; *) tar xzf ./*.tar.gz ;; esac
+          bin="$(dirname "$(find . -type f \( -path '*/bin/blood' -o -path '*/bin/blood.exe' \) | head -1)")"
+          cd "$bin"
+          if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$PWD"; else pwd; fi >>"$GITHUB_PATH"
+      - name: Install Clang and shader tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld glslc spirv-tools >/dev/null
+      - run: blood --version
+      - run: blood test --release --timeout=75 hematite
+      - name: Run the minimal example
+        run: mkdir -p build && blood run minimal.main
+      - name: Replay the examples
+        run: for name in rpg shop vitals; do python replay.py "examples/$name/case.json" >"build/$name.json" || { cat "build/$name.json"; exit 1; }; done
+      - name: Compile the shaders
+        if: runner.os == 'Linux'
+        run: |
+          for defines in "" "-DHEMATITE_SCENE -DHEMATITE_DEPTH"; do for stage in vert frag; do
+            glslc --target-env=vulkan1.2 $defines "shaders/hematite.$stage" -o build/shader.spv
+            spirv-val --target-env vulkan1.2 build/shader.spv
+          done; done

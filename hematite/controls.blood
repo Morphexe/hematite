@@ -1,0 +1,249 @@
+namespace hematite
+
+@derive(Eq)
+pub struct Item { pub key:str, pub title:str, pub detail:str="" }
+struct Items { name:str, rows:Vec<Item> }
+
+/// List inputs are data, never HTML. A change invalidates template expansion,
+/// while scalar bindings and interaction only invalidate existing nodes.
+pub fn Ui.list(mut ui:Ui,name:str,move rows:Vec<Item>) {
+    for group in mut ui.lists {
+        if group.name==name {
+            if group.rows==rows { return }
+            group.rows=move rows
+            ui.lists_changed=true
+            return
+        }
+    }
+    ui.lists.push(Items { name:name.clone(),rows:move rows })
+    ui.lists_changed=true
+}
+
+priv fn each(mut d:dom.Document,lists:Vec<Items>) -> bool {
+    let .Some(a)=d.atoms.find("data-each") else { return true }
+    let root=d.root
+    let total=d.nodes.len()
+    for i in 0..total {
+        let host=base.NodeId { ix:i.to_u32() }
+        let .Some(token)=d.attr(host,a) else { continue }
+        let name=base.own(token)
+        let .Some(id)=d.atoms.find(name) else { return false }
+        let template=d.by_id(root,id)
+        if template.is_none() || d.at(template).content.is_none() { return false }
+        for group in lists {
+            if group.name!=name { continue }
+            for item in group.rows {
+                let child=d.at(d.at(template).content).first
+                while child.is_some() {
+                    let copy=d.clone_tree(child,root)
+                    let n=copy
+                    while n.is_some() {
+                        if d.at(n).kind is .Text { d.set_text(n,substitute(d.at(n).text,item)) }
+                        let attrs=d.at(n).attrs.clone()
+                        for value in attrs {
+                            if value.value.contains("{{") { d.set_attr(n,value.name,substitute(value.value,item)) }
+                        }
+                        n=d.next_in(n,copy)
+                    }
+                    d.append(host,copy)
+                    child=d.at(child).next
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn substitute(t:str,item:Item) -> str {
+    fill(t,[("{{item.key}}",item.key.clone()),("{{item.title}}",item.title.clone()),("{{item.detail}}",item.detail.clone())])
+}
+
+priv fn show(mut d:dom.Document,n:base.NodeId,visible:bool) {
+    if visible && d.has_attr(n,base.atom.HIDDEN) { d.remove_attr(n,base.atom.HIDDEN,.None) }
+    if !visible && !d.has_attr(n,base.atom.HIDDEN) { d.set_attr(n,base.atom.HIDDEN,"") }
+}
+
+priv fn condition(value:str) -> bool {
+    for op in ["!=","=="] {
+        if value.contains(op) {
+            let parts=value.split(op)
+            if parts.len()!=2 { return false }
+            return (parts[0].trim()==parts[1].trim()) == (op=="==")
+        }
+    }
+    if value.starts_with("!") { return !truth(value[1..]) }
+    truth(value)
+}
+priv fn truth(v:str) -> bool { !v.is_empty() && v!="0" && v!="false" && !v.contains("{{") }
+
+pub fn Ui.toggle(mut ui:Ui,id:str) -> bool {
+    if ui.pages.is_empty() { return false }
+    let .Some(atom)=ui.pages[0].doc.atoms.find(id) else { return false }
+    let n=ui.pages[0].doc.by_id(ui.pages[0].doc.root,atom)
+    if n.is_none() { return false }
+    let open=ui.pages[0].doc.has_attr(n,base.atom.HIDDEN)
+    show(mut ui.pages[0].doc,n,open)
+    focus(mut ui.pages[0],base.NO_NODE)
+    ui.pages[0].changed=true
+    ui.pages[0].drag=base.NO_NODE
+    open
+}
+
+pub fn Ui.editing(ui:Ui) -> bool {
+    if ui.pages.is_empty() { return false }
+    let p=ui.pages[0]
+    p.focus.is_some() && p.doc.atoms.find("data-edit") is .Some(a) && p.doc.has_attr(p.focus,a)
+}
+
+/// Text entry is delivered separately from key-down so gameplay shortcuts
+/// cannot fire while the player types. Backspace removes a whole UTF-8 scalar.
+pub fn Ui.character(mut ui:Ui,c:u32) {
+    if !ui.editing() { return }
+    let p=(try ui.pages.pop()).ok() ?? return
+    let n=p.focus
+    let field=attr(p.doc,n,"data-edit")
+    let value=attr(p.doc,n,"data-value")
+    if c==8 && !value.is_empty() {
+        let end=value.len()-1
+        while end>0 && (value.byte(end)&192)==128 { end-=1 }
+        value=base.own(value[0..end])
+    } else if c>=32 && c!=127 && c<=0x10ffff && !(c>=0xd800 && c<=0xdfff) { value.push_scalar(c) }
+    let a=p.doc.atoms.intern("data-value")
+    p.doc.set_attr(n,a,value)
+    let query=unorm.lower(value)
+    for i in 0..p.doc.nodes.len() {
+        let row=base.NodeId { ix:i.to_u32() }
+        if attr(p.doc,row,"data-filter")==field {
+            show(mut p.doc,row,unorm.lower(p.doc.text_content(row)).contains(query))
+        }
+    }
+    p.scroll=0.0
+    p.changed=true
+    ui.pages.push(move p)
+    ui.set(field,value)
+}
+
+pub fn Ui.wheel(mut ui:Ui,x:f32,y:f32,up:bool) -> bool {
+    if ui.pages.is_empty() { return false }
+    let p=ui.pages[0]
+    let .Some(t)=target(p,ui.header,x,y) else { return false }
+    let .Some(port)=p.doc.atoms.find("data-scroll") else { return false }
+    let n=t.node
+    while n.is_some() {
+        if p.doc.has_attr(n,port) {
+            let step=t.rect.h
+            ui.pages[0].scroll=std.f32.max(0.0,p.scroll+if up { -step } else { step })
+            ui.pages[0].changed=true
+            return true
+        }
+        n=p.doc.at(n).parent
+    }
+    false
+}
+
+priv fn scroll(mut p:Page,mut t:layout.Tree) {
+    let .Some(a)=p.doc.atoms.find("data-scroll") else { return }
+    for i in 0..t.boxes.len() {
+        let n=t.boxes[i].node
+        if n.is_some() && p.doc.has_attr(n,a) {
+            if p.seek_focus && p.focus.is_some() && p.doc.is_inclusive_ancestor(n,p.focus) {
+                let row=t.of_node[p.focus.ix]
+                if row!=layout.NONE {
+                    let port=t.page_rect(i.to_u32())
+                    let item=t.page_rect(row)
+                    if item.y-port.y<p.scroll { p.scroll=item.y-port.y }
+                    else if item.bottom()-port.bottom()>p.scroll { p.scroll=item.bottom()-port.bottom() }
+                }
+            }
+            p.seek_focus=false
+            t.scroll_to(i.to_u32(),0.0,p.scroll)
+            p.scroll=t.boxes[i].scroll_y
+        }
+    }
+}
+
+pub fn Ui.release(mut ui:Ui,x:f32,y:f32) -> u64 {
+    if ui.pages.is_empty() || ui.pages[0].drag.is_none() { return 0 }
+    let p=(try ui.pages.pop()).ok() ?? return 0
+    let from=p.drag
+    p.drag=base.NO_NODE
+    p.changed=true
+    let key=0u64
+    let drag=p.doc.atoms.intern("data-drag")
+    p.doc.remove_attr(from,p.doc.atoms.find("dragging") ?? base.NO_ATOM,.None)
+    if target(p,ui.header,x,y) is .Some(t) {
+        if t.node==from { key=activate(mut p,t) }
+        else if p.doc.has_attr(t.node,drag) && p.doc.at(from).parent==p.doc.at(t.node).parent {
+            let parent=p.doc.at(from).parent
+            let before=if p.doc.precedes(from,t.node) { p.doc.at(t.node).next } else { t.node }
+            p.doc.insert(parent,from,before)
+            notice(mut p,ui.reorder_notice)
+            p.events.push("reorder:${action(p.doc,from) ?? 0}:${action(p.doc,t.node) ?? 0}")
+            focus(mut p,from)
+        }
+    }
+    ui.pages.push(move p)
+    key
+}
+
+pub fn Ui.inspect(mut ui:Ui,x:f32,y:f32) {
+    if ui.pages.is_empty() || ui.pages[0].retained.is_empty() { return }
+    let p=ui.pages[0]
+    let t=p.retained[0]
+    let name="viewport"
+    let highlight="display:none"
+    let dimensions="${p.viewport.w.to_u32()} x ${p.viewport.h.to_u32()}"
+    for i in 0..t.boxes.len() {
+        let b=t.boxes[i]
+        if b.node.is_none() || !(p.doc.at(b.node).kind is .Element) { continue }
+        let r=paint.transformed_bounds(t,p.styles,i.to_u32())
+        if !r.contains(x,y) || !p.styles.texts[p.styles.pool[b.style].text].pointer_events { continue }
+        let el=p.doc.at(b.node)
+        name=base.own(p.doc.atoms.text(el.name))
+        if el.id!=base.NO_ATOM { name.push("#"); name.push(p.doc.atoms.text(el.id)) }
+        for cl in el.classes { name.push("."); name.push(p.doc.atoms.text(cl)) }
+        highlight="left:${r.x.to_i32()}px;top:${r.y.to_i32()}px;width:${r.w.to_u32()}px;height:${r.h.to_u32()}px"
+        dimensions="${r.w.to_u32()} x ${r.h.to_u32()} at ${r.x.to_i32()}, ${r.y.to_i32()}"
+    }
+    ui.set("highlight",highlight)
+    ui.set("element",name)
+    ui.set("bounds",dimensions)
+}
+
+priv fn cue(mut p:Page,node:base.NodeId,kind:str) {
+    let .Some(a)=p.doc.atoms.find(kind) else { return }
+    let n=node
+    while n.is_some() {
+        if p.doc.attr(n,a) is .Some(value) { p.sounds.push(base.own(value)); return }
+        n=p.doc.at(n).parent
+    }
+}
+pub fn Ui.take_sounds(mut ui:Ui) -> Vec<str> {
+    if ui.pages.is_empty() { return [] }
+    std.mem.replace(mut ui.pages[0].sounds,[])
+}
+
+priv fn caption(mut p:Page,id:str,value:str) -> base.NodeId {
+    let .Some(atom)=p.doc.atoms.find(id) else { return base.NO_NODE }
+    let box=p.doc.by_id(p.doc.root,atom)
+    if box.is_none() { return box }
+    show(mut p.doc,box,!value.is_empty())
+    let n=p.doc.at(box).first
+    while n.is_some() {
+        if p.doc.at(n).kind is .Text { p.doc.set_text(n,value); break }
+        n=p.doc.next_in(n,box)
+    }
+    box
+}
+
+priv fn tooltip(mut p:Page,n:base.NodeId) {
+    let tip=attr(p.doc,n,"data-tip")
+    let _=caption(mut p,"tooltip",tip)
+}
+
+priv fn notice(mut p:Page,message:str) {
+    let n=caption(mut p,"notice",message)
+    if n.is_none() { return }
+    p.tracks.retain { t => t.node!=n }
+    p.changed=true
+}

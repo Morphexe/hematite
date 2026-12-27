@@ -1,0 +1,16 @@
+{
+  "width": 1280,
+  "height": 320,
+  "scene": "scene.jpg",
+  "steps": [
+    {
+      "inspect": "h1",
+      "expect": {
+        "text": "Hematite"
+      }
+    },
+    {
+      "advance": 40
+    }
+  ]
+}

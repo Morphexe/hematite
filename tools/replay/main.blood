@@ -1,0 +1,13 @@
+/// Runs one request written by replay.py and prints a JSON object per step.
+namespace replay
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args=std.os.args()
+    if args.len()!=1 { std.sys.Stdio.eprintln("usage: hematite-replay REQUEST.json"); return 2 }
+    let result=hematite.run_scenario(args[0])
+    for row in result.rows {
+        if (try std.sys.Stdio.write_out("$row\n")).is_err() { return 2 }
+    }
+    if !result.error.is_empty() { std.sys.Stdio.eprintln(result.error) }
+    result.status
+}

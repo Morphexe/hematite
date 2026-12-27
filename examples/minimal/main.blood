@@ -1,0 +1,32 @@
+/// The smallest host: load a page, click a button, answer its event, and save
+/// what the software painter drew. A game does the same once per frame.
+namespace minimal
+
+priv fn save(ui: hematite.Ui, path: str) -> bool needs { std.sys.Fs } {
+    // header holds x, y, width and height of the painted part; pixels are premultiplied RGBA.
+    let out: Vec<u8> = []
+    out.append_copy(std.bytes.of_str("P6 ${ui.header[2].to_u32()} ${ui.header[3].to_u32()} 255\n"))
+    for i in 0..ui.pixels.len()/4 { for c in 0..3 { out.push(ui.pixels[i*4+c]) } }
+    (try std.sys.Fs.write(path,out)).is_ok()
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let ui = hematite.Ui { directory:"examples/minimal/ui" }
+    if !ui.reload(320,180) { std.sys.Stdio.eprintln(ui.error); return 1 }
+    let health: u64 = 40
+    ui.set("health","$health%")
+    let model = hematite.Model {}
+    ui.update(model,0.0,0.0,0.0)
+
+    let _ = ui.press(160.0,120.0)
+    let _ = ui.release(160.0,120.0)
+    for event in ui.take_events() {
+        if event == "heal" { health += 35 }
+    }
+    ui.set("health","$health%")
+    ui.update(model,160.0,120.0,1.0/60.0)
+
+    std.sys.Stdio.eprintln("health is $health%")
+    if health != 75 || !save(ui,"build/minimal.ppm") { return 1 }
+    0
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "minimal"
+    entry: "minimal.main"
+    deps: [Dep { name: "hematite", caps: [.Fs] }]
+}

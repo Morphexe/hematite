@@ -1,0 +1,15 @@
+<!doctype html>
+<body data-render="gpu">
+<section class="patient"><strong>Subject 0</strong><span>Type AB</span><em>{{state}}</em></section>
+<section class="traces">
+    <div class="row pulse"><strong>Pulse</strong><div data-chart="pulse"></div></div>
+    <div class="row pressure"><strong>Pressure</strong><div data-chart="pressure"></div></div>
+    <div class="row thirst"><strong>Thirst</strong><div data-chart="thirst"></div></div>
+</section>
+<section class="cluster">
+    <img src="heart.svg" width="60" height="60" alt="">
+    <div class="number"><b>{{rate}}</b><span>beats / min</span></div>
+    <div class="volume"><div style="width: {{volume}}%"></div></div>
+</section>
+<section class="flag" data-if="{{frenzy}}"><strong>Blood frenzy</strong></section>
+</body>

@@ -1,0 +1,81 @@
+namespace hematite
+
+/// One sample per horizontal pixel. Retain the newest history across relayout.
+struct Plot {
+    name:str
+    values:Vec<f32> = []
+    next:u64=0
+    used:u64=0
+    peak:f32=0.0
+    offset:u64=0
+}
+
+priv fn Plot.resize(mut p:Plot,width:u64) {
+    if p.values.len()==width { return }
+    let n=std.num.min(p.used,width)
+    let next:Vec<f32> = Vec.filled(width,0.0)
+    p.peak=0.0
+    for i in 0..n {
+        next[i]=p.values[(p.next+p.values.len()-n+i)%p.values.len()]
+        p.peak=std.f32.max(p.peak,next[i])
+    }
+    p.values=move next
+    p.used=n
+    p.next=if n==width { 0 } else { n }
+}
+
+priv fn Plot.push(mut p:Plot,value:f32) {
+    let old=p.values[p.next]
+    p.values[p.next]=value
+    p.next=(p.next+1)%p.values.len()
+    p.used=std.num.min(p.used+1,p.values.len())
+    if value>=p.peak { p.peak=value }
+    else if old==p.peak {
+        p.peak=0.0
+        for v in p.values { p.peak=std.f32.max(p.peak,v) }
+    }
+}
+
+priv fn plot_records(mut page:Page,tree:layout.Tree,mut out:Vec<f32>) {
+    for plot in mut page.plots { plot.offset=0 }
+    let .Some(key)=page.doc.atoms.find("data-chart") else { return }
+    for b in tree.boxes {
+        if b.node.is_none() || b.w<=0.0 || b.h<=0.0 { continue }
+        let .Some(name)=page.doc.attr(b.node,key) else { continue }
+        let i=0u64
+        while i<page.plots.len() && page.plots[i].name!=name { i+=1 }
+        if i==page.plots.len() { page.plots.push(Plot { name:base.own(name) }) }
+        if page.plots[i].offset!=0 { continue }
+        page.plots[i].resize(std.f32.ceil(b.w).to_u64())
+        page.plots[i].offset=out.len()
+        let p=page.plots[i]
+        four(mut out,p.next.to_f32(),p.used.to_f32(),p.peak,p.values.len().to_f32())
+        out.append_copy(p.values)
+        while out.len()%4!=0 { out.push(0.0) }
+    }
+}
+
+/// Update only the ring and its cursor. No style, layout or draw-list rebuild.
+pub fn Ui.sample(mut ui:Ui,name:str,value:f32) {
+    if ui.pages.is_empty() || !value.is_finite() || value<0.0 { return }
+    for p in mut ui.pages[0].plots {
+        if p.name!=name || p.offset==0 { continue }
+        ui.header[p.offset+4+p.next]=value
+        p.push(value)
+        ui.header[p.offset]=p.next.to_f32()
+        ui.header[p.offset+1]=p.used.to_f32()
+        ui.header[p.offset+2]=p.peak
+        ui.samples+=1
+    }
+}
+
+test "chart resize keeps the newest values in chronological order" {
+    let p=Plot { name:"cpu" }
+    p.resize(3)
+    for value in [9.0f32,6.0,3.0,4.0] { p.push(value) }
+    p.resize(2)
+    assert p.values[0]==3.0 && p.values[1]==4.0 && p.peak==4.0
+    p.resize(5)
+    p.push(7.0)
+    assert p.used==3 && p.next==3 && p.values[2]==7.0
+}

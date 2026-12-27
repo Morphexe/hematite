@@ -1,0 +1,10 @@
+/// Game UI from HTML and CSS: layout, input, bindings and a retained display list for the GPU.
+Package {
+    name: "hematite"
+    version: "0.1.0"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "unorm" }, Dep { name: "layout" }, Dep { name: "paint" }, Dep { name: "fonts" }, Dep { name: "raster" },
+        Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "html" }, Dep { name: "css" }
+    ]
+}

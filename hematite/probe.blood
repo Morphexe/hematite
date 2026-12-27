@@ -1,0 +1,254 @@
+/// Windowless entry point for replay.py. The script owns assertions and diagnostics;
+/// selectors, bindings, input and layout go through the same code as in a game.
+namespace hematite
+
+@derive(std.Json)
+struct Command {
+    op:str
+    selector:str
+    value:str
+    name:str
+    number:f64
+    properties:Vec<str>
+}
+@derive(std.Json)
+struct Row { key:str, title:str, detail:str }
+@derive(std.Json)
+struct ListInput { name:str, rows:Vec<Row> }
+@derive(std.Json)
+struct Request {
+    directory:str
+    width:u32
+    height:u32
+    software:bool
+    bindings:Vec<Field>
+    lists:Vec<ListInput>
+    steps:Vec<Command>
+}
+
+@derive(std.Json)
+struct Field { name:str, value:str }
+@derive(std.Json)
+struct Element {
+    node:u32
+    parent:u32
+    tag:str
+    text:str
+    attributes:Vec<Field>
+    styles:Vec<Field>
+    box:Vec<f32>
+    visible:bool
+    focused:bool
+    hovered:bool
+    selected:bool
+    disabled:bool
+    hittable:bool
+}
+@derive(std.Json)
+struct ProbeResult {
+    step:u64
+    error:str=""
+    elements:Vec<Element> = []
+    events:Vec<str> = []
+    sounds:Vec<str> = []
+    key:u64=0
+    clock:f32=0.0
+    layouts:u64=0
+    paints:u64=0
+    draws:u32=0
+    atlas_bytes:u64=0
+    gpu:bool=false
+    pointer:Vec<f32> = []
+}
+
+struct Session {
+    ui:Ui
+    model:Model=Model {}
+    x:f32= -1.0
+    y:f32= -1.0
+    atlas_sent:u64=0
+}
+
+priv fn lookup(ui:Ui,selector:str) -> Option<Vec<base.NodeId>> {
+    let list=(try css.parse_selector(selector)).ok()?
+    let d=ui.pages[0].doc
+    .Some(css.query(d,d.root,list,false))
+}
+
+priv fn box_of(p:Page,n:base.NodeId) -> base.Rect {
+    let t=p.retained[0]
+    let empty=base.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    if n.ix>=t.of_node.len() { return empty }
+    let i=t.of_node[n.ix]
+    if i>=t.boxes.len() { return empty }
+    paint.transformed_bounds(t,p.styles,i)
+}
+
+priv fn point(ui:Ui,n:base.NodeId) -> Option<base.Point> {
+    for t in ui.pages[0].targets {
+        if t.node!=n || t.rect.is_empty() { continue }
+        let x=t.rect.x+t.rect.w*0.5
+        let y=t.rect.y+t.rect.h*0.5
+        if ui.pick(x,y)==n { return .Some(base.Point { x,y }) }
+    }
+    .None
+}
+
+priv fn describe(ui:Ui,n:base.NodeId,props:Vec<str>) -> Element {
+    let p=ui.pages[0]
+    let el=p.doc.at(n)
+    let rect=box_of(p,n)
+    let viewport=base.Rect { x:0.0,y:0.0,w:p.viewport.w,h:p.viewport.h }
+    let attrs:Vec<Field> = []
+    for a in el.attrs { attrs.push(Field { name:base.own(p.doc.atoms.text(a.name)),value:a.value.clone() }) }
+    let styles:Vec<Field> = []
+    for prop in props { styles.push(Field { name:prop.clone(),value:css.computed_text(p.styles,n,.None,prop) }) }
+    let visible= !rect.intersect(viewport).is_empty()
+    if visible {
+        let st=p.styles.pool[p.retained[0].boxes[p.retained[0].of_node[n.ix]].style]
+        visible=p.styles.texts[st.text].visibility is .Visible && st.opacity>0.0
+        for target in p.targets { if target.node==n && target.rect.is_empty() { visible=false } }
+    }
+    Element { node:n.ix,parent:el.parent.ix,tag:base.own(p.doc.atoms.text(el.name)),text:p.doc.text_content(n),
+        attributes:move attrs,styles:move styles,box:[rect.x,rect.y,rect.w,rect.h],visible,
+        focused:p.focus==n,hovered:el.flags & dom.F_HOVER!=0,selected:p.doc.has_attr(n,p.selected),
+        disabled:p.doc.has_attr(n,base.atom.DISABLED),hittable:point(ui,n).is_some() }
+}
+
+priv fn aim(mut s:Session,selector:str) -> str {
+    let .Some(nodes)=lookup(s.ui,selector) else { return "invalid CSS selector: $selector" }
+    if nodes.len()!=1 { return "expected one match for $selector, got ${nodes.len()}" }
+    let n=nodes[0]
+    if s.ui.pages[0].doc.has_attr(n,base.atom.DISABLED) { return "disabled: $selector" }
+    let .Some(at)=point(s.ui,n) else { return "no exposed target center: $selector" }
+    s.x=at.x
+    s.y=at.y
+    ""
+}
+
+priv fn step(mut s:Session,c:Command,mut result:ProbeResult) -> str needs { std.sys.Fs } {
+    let dt:f64=0.0
+    match c.op {
+        "inspect" => {
+            let .Some(nodes)=lookup(s.ui,c.selector) else { return "invalid CSS selector: ${c.selector}" }
+            for n in nodes { result.elements.push(describe(s.ui,n,c.properties)) }
+            return ""
+        }
+        "advance" => dt=c.number/1000.0
+        "set" => s.ui.set(c.name,c.value)
+        "select" => s.model.key=c.number.to_u64()
+        "sample" => s.ui.sample(c.name,c.number.to_f32())
+        "toggle" => {
+            if s.ui.pages[0].doc.atoms.find(c.name) is .Some(id) && s.ui.pages[0].doc.by_id(s.ui.pages[0].doc.root,id).is_some() {
+                let _=s.ui.toggle(c.name)
+            } else { return "unknown toggle id: ${c.name}" }
+        }
+        "leave" => { s.x= -1.0; s.y= -1.0 }
+        "key" => result.key=s.ui.keyboard(c.number.to_u64(),c.value=="shift")
+        "type" => {
+            if !s.ui.editing() { return "no focused text input" }
+            let i=0u64
+            while i<c.value.len() {
+                s.ui.character(std.text.scalar_at(c.value,i))
+                i+=std.text.scalar_len(c.value.byte(i))
+            }
+        }
+        "hover" | "click" | "drag" | "wheel" => {
+            let error=aim(mut s,c.selector)
+            if !error.is_empty() { return error }
+            if c.op=="wheel" && !s.ui.wheel(s.x,s.y,c.value=="up") { return "wheel not consumed" }
+            if c.op=="click" || c.op=="drag" {
+                let .Some(key)=s.ui.press(s.x,s.y) else { return "press not consumed" }
+                result.key=key
+                if c.op=="drag" {
+                    if s.ui.pages[0].drag.is_none() { return "source is not draggable" }
+                    let err=aim(mut s,c.value)
+                    if !err.is_empty() { return err }
+                }
+                let release=s.ui.release(s.x,s.y)
+                if release!=0 { result.key=release }
+            }
+        }
+        "frame" => {
+            if !s.ui.pages[0].gpu { return "frame requires GPU mode" }
+            if !dump(mut s,c.value) { return "frame write failed" }
+            return ""
+        }
+        "png" => {
+            let p=s.ui.pages[0]
+            if p.gpu { return "PNG requires software reference mode" }
+            let clip=base.Rect { x:0.0,y:0.0,w:p.viewport.w,h:p.viewport.h }
+            let bitmap=paint.render(p.retained[0],p.doc,p.styles,mut s.ui.fonts,p.images,paint.Options { clip,backdrop:base.TRANSPARENT })
+            let .Some(bytes)=(try paint.png_encode(move bitmap)).ok() else { return "PNG encoding failed" }
+            if (try std.sys.Fs.write(c.value,bytes)).is_err() { return "PNG write failed" }
+            return ""
+        }
+        _ => return "unknown operation: ${c.op}"
+    }
+    s.ui.update(s.model,s.x,s.y,dt)
+    result.events=s.ui.take_events()
+    result.sounds=s.ui.take_sounds()
+    ""
+}
+
+priv fn word(mut out:Vec<u8>,v:u32) {
+    for shift in [0u32,8,16,24] { out.push(((v>>shift)&255).to_u8()) }
+}
+
+/// What a renderer uploads for this frame: first, draws, clock and a spare word,
+/// then the command stream. The atlas only grows, so write it when it did.
+priv fn dump(mut s:Session,path:str) -> bool needs { std.sys.Fs } {
+    let out:Vec<u8> = []
+    word(mut out,s.ui.first)
+    word(mut out,s.ui.draws)
+    word(mut out,std.f32.to_bits(s.ui.clock))
+    word(mut out,0)
+    for v in s.ui.header { word(mut out,std.f32.to_bits(v)) }
+    if (try std.sys.Fs.write("$path.commands",out)).is_err() { return false }
+    if s.ui.atlas.bytes.len()!=s.atlas_sent {
+        if (try std.sys.Fs.write("$path.atlas",s.ui.atlas.bytes)).is_err() { return false }
+        s.atlas_sent=s.ui.atlas.bytes.len()
+    }
+    true
+}
+
+priv fn decode(bytes:[u8]) -> Request fails { std.json.Bad } { std.json.decode_bytes<Request>(bytes)? }
+
+/// The outcome of a replay: one JSON object for each step that ran. Status 0
+/// is success, 1 a failed step and 2 a request or document that did not load.
+pub struct Replay {
+    pub status:u8=0
+    pub error:str=""
+    pub rows:Vec<str> = []
+}
+
+pub fn run_scenario(path:str) -> Replay needs { std.sys.Fs } {
+    let .Some(bytes)=(try std.sys.Fs.read(path)).ok() else { return Replay { status:2,error:"$path: cannot read request" } }
+    let .Some(request)=(try decode(bytes)).ok() else { return Replay { status:2,error:"$path: invalid request" } }
+    let out=Replay {}
+    let s=Session { ui:Ui { directory:request.directory.clone() } }
+    for list in request.lists {
+        let rows:Vec<Item> = []
+        for r in list.rows { rows.push(Item { key:r.key.clone(),title:r.title.clone(),detail:r.detail.clone() }) }
+        s.ui.list(list.name,move rows)
+    }
+    for field in request.bindings { s.ui.set(field.name,field.value) }
+    if !s.ui.reload(request.width,request.height) { return Replay { status:2,error:s.ui.error.clone() } }
+    if request.software { s.ui.pages[0].gpu=false }
+    s.ui.update(s.model,s.x,s.y,0.0)
+    for i in 0..request.steps.len() {
+        let result=ProbeResult { step:i }
+        let err=step(mut s,request.steps[i],mut result)
+        result.error=move err
+        result.clock=s.ui.clock
+        result.layouts=s.ui.layouts
+        result.paints=s.ui.paints
+        result.draws=s.ui.draws
+        result.atlas_bytes=s.ui.atlas.bytes.len()
+        result.gpu=s.ui.pages[0].gpu
+        result.pointer=[s.x,s.y]
+        out.rows.push(std.json.encode<ProbeResult>(result))
+        if !result.error.is_empty() { out.status=1; break }
+    }
+    out
+}

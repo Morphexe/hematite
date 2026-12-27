@@ -1,0 +1,181 @@
+{
+  "width": 960,
+  "height": 540,
+  "scene": "scene.jpg",
+  "bindings": {
+    "query": "",
+    "coins": "500",
+    "chosen": "nothing"
+  },
+  "lists": {
+    "goods": [
+      {
+        "key": "1",
+        "title": "Vial of O negative",
+        "detail": "120"
+      },
+      {
+        "key": "2",
+        "title": "Leech in a jar",
+        "detail": "45"
+      },
+      {
+        "key": "3",
+        "title": "Royal vintage, 1476",
+        "detail": "310"
+      },
+      {
+        "key": "4",
+        "title": "Clockwork heart",
+        "detail": "275"
+      },
+      {
+        "key": "5",
+        "title": "Vial of plasma",
+        "detail": "18"
+      },
+      {
+        "key": "6",
+        "title": "Silver-free goblet",
+        "detail": "60"
+      },
+      {
+        "key": "7",
+        "title": "Velvet cape",
+        "detail": "190"
+      },
+      {
+        "key": "8",
+        "title": "Iron tonic",
+        "detail": "35"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "advance": 900
+    },
+    {
+      "inspect": ".item",
+      "expect": {
+        "count": 8
+      }
+    },
+    {
+      "hover": ".item[data-key='4']"
+    },
+    {
+      "advance": 600
+    },
+    {
+      "drag": [
+        ".item[data-key='4']",
+        ".item[data-key='2']"
+      ],
+      "expect": {
+        "events": [
+          "reorder:52:50"
+        ]
+      }
+    },
+    {
+      "advance": 1100
+    },
+    {
+      "wheel": [
+        ".item[data-key='3']",
+        "down"
+      ]
+    },
+    {
+      "advance": 250
+    },
+    {
+      "wheel": [
+        ".item[data-key='3']",
+        "down"
+      ]
+    },
+    {
+      "advance": 600
+    },
+    {
+      "click": ".search"
+    },
+    {
+      "advance": 350
+    },
+    {
+      "type": "v"
+    },
+    {
+      "advance": 120
+    },
+    {
+      "type": "i"
+    },
+    {
+      "advance": 120
+    },
+    {
+      "type": "a"
+    },
+    {
+      "advance": 120
+    },
+    {
+      "type": "l"
+    },
+    {
+      "advance": 120
+    },
+    {
+      "inspect": ".item:not([hidden])",
+      "expect": {
+        "count": 2
+      }
+    },
+    {
+      "advance": 500
+    },
+    {
+      "click": ".item[data-key='1']",
+      "expect": {
+        "key": 49
+      }
+    },
+    {
+      "select": "1"
+    },
+    {
+      "set": {
+        "chosen": "Vial of O negative"
+      }
+    },
+    {
+      "advance": 800
+    },
+    {
+      "click": ".buy",
+      "expect": {
+        "events": [
+          "drink"
+        ]
+      }
+    },
+    {
+      "set": {
+        "coins": "380"
+      }
+    },
+    {
+      "inspect": ".purse",
+      "expect": {
+        "text": "380 drops"
+      }
+    },
+    {
+      "advance": 1300
+    }
+  ]
+}

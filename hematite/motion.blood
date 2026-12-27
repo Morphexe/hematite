@@ -1,0 +1,143 @@
+/// Adapted from Blood Browser's web/anim_css.blood (MIT), see THIRD-PARTY.md.
+/// CSS timing without a JS event loop. The cascade owns interpolation,
+/// including currentColor, transforms, missing endpoints and inheritance.
+namespace hematite
+
+struct Track {
+    node: base.NodeId
+    name: str = ""
+    index: u64 = 0
+    property: u16 = 0
+    start: f64
+    duration: f64
+    delay: f64
+    repeats: f64 = 1.0
+    direction: str = "normal"
+    fill: str = "none"
+    paused: bool = false
+    frames: Vec<css.AnimFrame>
+}
+
+priv fn seconds(t: str) -> f64 {
+    if t.ends_with("ms") { return (std.num.parse_f64(t[0..t.len()-2]) ?? 0.0) / 1000.0 }
+    if t.ends_with("s") { return std.num.parse_f64(t[0..t.len()-1]) ?? 0.0 }
+    0.0
+}
+
+priv fn nth(st: css.Styles, id: u32, prop: u16, i: u64) -> str {
+    let list = css.list_of(st, id, prop)
+    if list.is_empty() { return "" }
+    list[i % list.len()].clone()
+}
+
+priv fn frames(rule: css.RawRule, ease: css.Easing) -> Vec<css.AnimFrame> {
+    let out: Vec<css.AnimFrame> = []
+    for k in rule.kids {
+        let own = css.Easing.parse(k.decls.get("animation-timing-function")) ?? ease.clone()
+        let decls = k.decls.clone()
+        decls.items.retain { d => d.id == 0 || css.can_animate(d.id) }
+        for part in k.prelude.split(",") {
+            let t = part.trim()
+            if !t.ends_with("%") { continue }
+            let at = (std.num.parse_f64(t[0..t.len()-1]) ?? 0.0) / 100.0
+            out.push(css.AnimFrame { offset: at, ease: own.clone(), decls: decls.clone() })
+        }
+    }
+    out.sort_by { a,b => if a.offset < b.offset { Ordering.Less } else if a.offset > b.offset { Ordering.Greater } else { Ordering.Equal } }
+    out
+}
+
+priv fn transition(st: css.Styles, id: u32, p: u16) -> Option<u64> {
+    let props = css.list_of(st, id, css.prop.TRANSITION_PROPERTY)
+    let i = props.len()
+    while i > 0 {
+        i -= 1
+        let q = css.prop_find(props[i])
+        if q == css.prop.ALL || q == p { return .Some(i) }
+        if css.is_short(q) {
+            let k: u16 = 0
+            loop {
+                let l = css.short_long(q, k)
+                if l == 0 { break }
+                if css.physical_in(st, id, l) == p { return .Some(i) }
+                k += 1
+            }
+        }
+    }
+    .None
+}
+
+priv fn endpoint(st: css.Styles, id: u32, p: u16, offset: f64, ease: css.Easing) -> css.AnimFrame {
+    css.AnimFrame { offset, ease: ease.clone(), decls: css.Decls { items: [css.Decl { id: p, v: css.computed_value(st,id,p) }] } }
+}
+
+priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css.Styles, old: Vec<Track>, now: f64) -> Vec<Track> {
+    let out: Vec<Track> = []
+    for j in 0..doc.nodes.len() {
+        if !(doc.nodes[j].kind is .Element) { continue }
+        let node = base.NodeId { ix: j.to_u32() }
+        let id = st.of_node[j]
+        if id == css.NO_STYLE { continue }
+        if css.has_animation(st,id) {
+            let names = css.list_of(st,id,css.prop.ANIMATION_NAME)
+            for i in 0..names.len() {
+                let .Some(rule) = e.keyframes(names[i]) else { continue }
+                let duration = seconds(nth(st,id,css.prop.ANIMATION_DURATION,i))
+                if duration <= 0.0 { continue }
+                let count = nth(st,id,css.prop.ANIMATION_ITERATION_COUNT,i)
+                let start = now
+                for a in old { if a.node == node && a.name == names[i] && a.index == i { start = a.start } }
+                out.push(Track {
+                    node, name: names[i].clone(), index: i, start, duration,
+                    delay: seconds(nth(st,id,css.prop.ANIMATION_DELAY,i)),
+                    repeats: if count == "infinite" { -1.0 } else { std.num.parse_f64(count) ?? 1.0 },
+                    direction: nth(st,id,css.prop.ANIMATION_DIRECTION,i),
+                    fill: nth(st,id,css.prop.ANIMATION_FILL_MODE,i),
+                    paused: nth(st,id,css.prop.ANIMATION_PLAY_STATE,i) == "paused",
+                    frames: frames(rule, css.ease_named(nth(st,id,css.prop.ANIMATION_TIMING_FUNCTION,i)))
+                })
+            }
+        }
+        let was = before.of_node[j]
+        if was == css.NO_STYLE || !css.has_transition(st,id) { continue }
+        for p in css.changed_props(before,was,st,id) {
+            let .Some(i) = transition(st,id,p) else { continue }
+            let duration = seconds(nth(st,id,css.prop.TRANSITION_DURATION,i))
+            if duration <= 0.0 { continue }
+            let ease = css.ease_named(nth(st,id,css.prop.TRANSITION_TIMING_FUNCTION,i))
+            out.push(Track { node, property: p, start: now, duration,
+                delay: seconds(nth(st,id,css.prop.TRANSITION_DELAY,i)), fill: "backwards",
+                frames: [endpoint(before,was,p,0.0,ease),endpoint(st,id,p,1.0,ease)] })
+        }
+    }
+    out
+}
+
+priv fn sample(mut e: css.Engine, tracks: Vec<Track>, now: f64) -> bool {
+    let live = false
+    e.clear_samples()
+    let node = base.NO_NODE
+    let list: Vec<css.AnimSample> = []
+    for a in tracks {
+        if a.node != node {
+            if !list.is_empty() { e.set_samples(node,.None,std.mem.replace(mut list, [])) }
+            node = a.node
+        }
+        let elapsed = (if a.paused { 0.0 } else { now - a.start }) - a.delay
+        let end = a.repeats >= 0.0 && elapsed >= a.duration * a.repeats
+        if !end && !a.paused { live = true }
+        if end && a.fill != "both" && a.fill != "forwards" { continue }
+        if elapsed < 0.0 && a.fill != "both" && a.fill != "backwards" { continue }
+        let t = if end { a.repeats } else { std.num.max(elapsed / a.duration, 0.0) }
+        let turn = std.f64.floor(t)
+        if end && turn == t && t > 0.0 { turn -= 1.0 }
+        let reverse = a.direction == "reverse" || a.direction == "alternate-reverse"
+        let alternate = a.direction == "alternate" || a.direction == "alternate-reverse"
+        let u = t - turn
+        list.push(css.AnimSample { frames: a.frames.clone(), iteration: turn,
+            progress: if reverse != (alternate && turn.to_u64() % 2 == 1) { 1.0 - u } else { u },
+            before: elapsed < 0.0, transition: a.property != 0 })
+    }
+    if !list.is_empty() { e.set_samples(node,.None,move list) }
+    live
+}

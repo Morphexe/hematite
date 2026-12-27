@@ -1,0 +1,307 @@
+/// Retained display lists. Offsets in the command stream count vec4s; sprite
+/// offsets count RGBA8 texels in a separate, append-only atlas per document.
+namespace hematite
+
+@derive(Copy, Eq, Hash)
+struct Glyph {
+    face:u32
+    id:u32
+    size:u32
+    sub:u32
+    bold:bool
+    italic:bool
+    ink: u32
+}
+@derive(Copy)
+struct Tile {
+    first:u32 = 0
+    w:u32 = 0
+    h:u32 = 0
+    x:i32 = 0
+    y:i32 = 0
+}
+
+pub struct Atlas {
+    pub bytes: Vec<u8> = []
+    glyphs: Map<Glyph,Tile> = Map.new()
+    sprites: Map<u32,Tile> = Map.new()
+}
+
+priv fn picture(mut a:Atlas, mut db:fonts.FontDb, images:paint.Images, id:u32) -> Tile {
+    if a.sprites.lookup(id) is .Some(tile) { return tile }
+    let .Some(b) = paint.picture_bitmap(mut db,images,id) else { return Tile {} }
+    let t = Tile { first:(a.bytes.len()/4).to_u32(),w:b.w,h:b.h }
+    for v in b.px { a.bytes.push(v) }
+    a.sprites.insert(id,t)
+    t
+}
+
+priv fn letter(mut a:Atlas, mut cache:paint.Cache, mut db:fonts.FontDb, run:fonts.Run, id:u32, sub:u32, c:base.Color) -> Tile {
+    let key = Glyph { face:run.face.ix,id,size:std.f32.to_bits(run.size),sub,bold:run.synth_bold,italic:run.synth_italic,
+        ink:c.r.to_u32() | (c.g.to_u32()<<8) | (c.b.to_u32()<<16) }
+    if a.glyphs.lookup(key) is .Some(tile) { return tile }
+    let m = paint.glyph_mask(mut cache,mut db,run,id,sub,c)
+    let t = Tile { first:(a.bytes.len()/4).to_u32(),w:m.w,h:m.h,x:m.x,y:m.y }
+    for v in m.a { for _ in 0..4 { a.bytes.push(v) } }
+    a.glyphs.insert(key,t)
+    t
+}
+
+priv fn four(mut out:Vec<f32>, x:f32,y:f32,z:f32,w:f32) {
+    out.push(x); out.push(y); out.push(z); out.push(w)
+}
+priv fn rgba(mut out:Vec<f32>, c:base.Color) {
+    four(mut out,c.r.to_f32()/255.0,c.g.to_f32()/255.0,c.b.to_f32()/255.0,c.a.to_f32()/255.0)
+}
+priv fn rect4(mut out:Vec<f32>, r:base.Rect) { four(mut out,r.x,r.y,r.w,r.h) }
+
+@derive(Copy)
+struct Pose { x:f32=0.0, y:f32=0.0, sx:f32=1.0, sy:f32=1.0, angle:f32=0.0 }
+priv fn pose(st:css.Styles, ops:Vec<css.TransformOp>, r:base.Rect) -> Pose {
+    let q = Pose {}
+    for op in ops {
+        match op {
+            .Translate(x,y) => { q.x += st.resolve(x,r.w); q.y += st.resolve(y,r.h) }
+            .Rotate(deg) => q.angle += deg
+            .Scale(x,y) => { q.sx *= x; q.sy *= y }
+            _ => {}
+        }
+    }
+    q
+}
+
+priv fn motion(mut out:Vec<f32>, mut st:css.Styles, a:Track, r:base.Rect, parent_width:f32) {
+    let begin = out.len()
+    let fields:u32 = 0
+    four(mut out,0.0,(a.start+a.delay).to_f32(),a.duration.to_f32(),a.repeats.to_f32())
+    let back = a.fill=="backwards" || a.fill=="both"
+    let forward = a.fill=="forwards" || a.fill=="both"
+    let direction:f32 = if a.direction=="alternate" { 2.0 } else if a.direction=="alternate-reverse" { 3.0 } else if a.direction=="reverse" { 1.0 } else { 0.0 }
+    four(mut out,a.frames.len().to_f32(),(if back { 1.0 } else { 0.0 })+(if forward { 2.0 } else { 0.0 }),direction,if a.paused { 1.0 } else { 0.0 })
+    for frame in a.frames {
+        let alpha:f32=1.0
+        let q=Pose {}
+        let c=base.TRANSPARENT
+        let width=r.w
+        for d in frame.decls.items {
+            if d.id==css.prop.TRANSFORM {
+                let ops=css.transform_ops(mut st,d.v)
+                q=pose(st,ops,r)
+                fields |= 1
+            }
+            if d.id==css.prop.OPACITY && d.v is .Num(v) { alpha=v.to_f32(); fields |= 2 }
+            if d.id==css.prop.BACKGROUND_COLOR && d.v is .Color(v) { c=v; fields |= 4 }
+            if d.id==css.prop.COLOR && d.v is .Color(v) { c=v; fields |= 8 }
+            if d.id==css.prop.WIDTH && d.v is .Dim { v,u } {
+                width=if u is .Pct { v.to_f32()*parent_width/100.0 } else { v.to_f32() }
+                fields |= 16
+            }
+        }
+        four(mut out,frame.offset.to_f32(),alpha,q.angle,width)
+        four(mut out,q.x,q.y,q.sx,q.sy)
+        if frame.ease is .Bezier { x1,y1,x2,y2,.. } { four(mut out,x1.to_f32(),y1.to_f32(),x2.to_f32(),y2.to_f32()) }
+        else { four(mut out,0.0,0.0,1.0,1.0) }
+        rgba(mut out,c)
+    }
+    out[begin]=fields.to_f32()
+}
+
+struct Brush {
+    node:f32
+    clip:base.Rect
+    radius:f32=0.0
+    kind:f32=0.0
+    tile:Tile=Tile {}
+    edge:f32=0.0
+    border:base.Color=base.TRANSPARENT
+    blur:f32=0.0
+    slice:f32=0.0
+    effect:f32=0.0
+    mask:f32=0.0
+}
+priv fn draw(mut out:Vec<f32>, r:base.Rect, b:Brush, c:base.Color, end:base.Color) {
+    if r.is_empty() || b.clip.is_empty() { return }
+    rect4(mut out,r)
+    rgba(mut out,c)
+    rgba(mut out,end)
+    four(mut out,b.node,b.kind,b.radius,b.edge)
+    four(mut out,std.f32.from_bits(b.tile.first),b.tile.w.to_f32(),b.tile.h.to_f32(),b.slice)
+    rect4(mut out,b.clip)
+    rgba(mut out,b.border)
+    four(mut out,b.blur,b.effect,b.mask,0.0)
+}
+
+priv fn attr(d:dom.Document,n:base.NodeId,name:str) -> str {
+    if n.is_none() { return "" }
+    let .Some(key)=d.atoms.find(name) else { return "" }
+    base.own(d.attr(n,key) ?? "")
+}
+
+priv fn build_list(mut p:Page,t:layout.Tree,mut db:fonts.FontDb,mut a:Atlas,mut out:Vec<f32>) -> u32 {
+    out.clear()
+    // Reserve index zero for the identity transform.
+    four(mut out,0.0,0.0,0.0,0.0)
+    plot_records(mut p,t,mut out)
+    let links:Vec<f32> = Vec.filled(t.boxes.len(),0.0)
+    let viewport=base.Rect { x:0.0,y:0.0,w:p.viewport.w,h:p.viewport.h }
+    for i in 0..t.boxes.len() {
+        let b=t.boxes[i]
+        let parent=if b.parent==layout.NONE { 0.0 } else { links[b.parent] }
+        links[i]=parent
+        if b.style>=p.styles.pool.len() || b.node.is_none() || !(p.doc.at(b.node).kind is .Element) { continue }
+        let r=t.page_rect(i.to_u32())
+        let s=p.styles.pool[b.style]
+        let q=pose(p.styles,s.transform,r)
+        let count:u64=0
+        for tr in p.tracks { if tr.node==b.node && !tr.frames.is_empty() { count+=1 } }
+        let depth:f32=0.0
+        for anchor in p.anchors { if anchor.node==b.node { depth=anchor.depth } }
+        if count==0 && s.transform.is_empty() && s.opacity==1.0 && depth==0.0 { continue }
+        links[i]=(out.len()/4).to_f32()
+        four(mut out,parent,count.to_f32(),depth,s.opacity)
+        four(mut out,r.x+p.styles.resolve(s.transform_origin.0,r.w),r.y+p.styles.resolve(s.transform_origin.1,r.h),q.x,q.y)
+        four(mut out,q.sx,q.sy,q.angle,0.0)
+        let pw=if b.parent==layout.NONE { viewport.w } else { t.boxes[b.parent].w }
+        for tr in p.tracks { if tr.node==b.node && !tr.frames.is_empty() { motion(mut out,mut p.styles,tr,r,pw) } }
+    }
+    for hit in mut p.targets {
+        hit.link=links[hit.box].to_u64()
+        let link=hit.link
+        while link!=0 {
+            if out[link*4+1]>0.0 { hit.animated=true; break }
+            link=out[link*4].to_u64()
+        }
+    }
+    let first=(out.len()/4).to_u32()
+    for i in 0..t.boxes.len() {
+        let b=t.boxes[i]
+        if b.style>=p.styles.pool.len() { continue }
+        let s=p.styles.pool[b.style]
+        if !(p.styles.texts[s.text].visibility is .Visible) { continue }
+        let r=t.page_rect(i.to_u32())
+        let clip=clipped(t,p.styles,b.parent,viewport,viewport)
+        let brush=Brush { node:links[i],clip }
+        if b.node.is_some() && p.doc.at(b.node).kind is .Element && !r.is_empty() {
+            brush.radius=p.styles.resolve(s.radius[0].x,r.w)
+            for sh in s.box_shadows {
+                if sh.inset { continue }
+                let d=sh.spread+sh.blur
+                let rect=base.Rect { x:r.x+sh.dx-d,y:r.y+sh.dy-d,w:r.w+2.0*d,h:r.h+2.0*d }
+                draw(mut out,rect,Brush { kind:3.0,edge:sh.blur,..brush },sh.color,sh.color)
+            }
+            if s.outline.width>0.0 {
+                let d=s.outline.width+s.outline_offset
+                let rect=base.Rect { x:r.x-d,y:r.y-d,w:r.w+2.0*d,h:r.h+2.0*d }
+                draw(mut out,rect,Brush { kind:4.0,edge:s.outline.width,border:s.outline.color,..brush },base.TRANSPARENT,base.TRANSPARENT)
+            }
+            brush.edge=s.border[0].width
+            brush.border=s.border[0].color
+            for f in s.backdrop_filters { if f is .Blur(x) { brush.blur=x } }
+            let fx=attr(p.doc,b.node,"data-shader")
+            if fx=="scanline" { brush.effect=1.0 }
+            if fx=="spark" { brush.effect=2.0 }
+            if attr(p.doc,b.node,"data-mask")=="circle" { brush.mask=1.0 }
+            let c=s.background
+            let end=c
+            if !s.bg_layers.is_empty() && s.bg_layers[0].image is .Linear { stops,.. } && !stops.is_empty() {
+                c=stops[0].color
+                end=stops[stops.len()-1].color
+            }
+            if c.a>0 || end.a>0 || brush.edge>0.0 || brush.blur>0.0 || brush.effect>0.0 { draw(mut out,r,brush,c,end) }
+            if p.doc.atoms.find("data-chart") is .Some(key) && p.doc.attr(b.node,key) is .Some(name) {
+                for plot in p.plots {
+                    if plot.name==name && plot.offset!=0 {
+                        let color=p.styles.texts[s.text].color
+                        draw(mut out,r,Brush { kind:5.0,node:links[i],clip,slice:plot.offset.to_f32() },color,color)
+                    }
+                }
+            }
+            if p.images.by_node.lookup(b.node.ix) is .Some(id) {
+                brush.tile=picture(mut a,mut db,p.images,id)
+                brush.kind=2.0
+                brush.slice=std.num.parse_f32(attr(p.doc,b.node,"data-slice")) ?? 0.0
+                if brush.tile.w>0 && brush.tile.h>0 { draw(mut out,r,brush,base.WHITE,base.WHITE) }
+            }
+        }
+        for line in b.lines_from..b.lines_to {
+            for j in t.lines[line].from..t.lines[line].to {
+                let f=t.frags[j]
+                if f.run==layout.NONE { continue }
+                let run=t.runs[f.run]
+                let ink=p.styles.texts[p.styles.pool[t.boxes[f.box].style].text].color
+                let pen=r.x+f.x
+                for g in run.glyphs {
+                    let gx=pen+g.dx+0.125
+                    let x=std.f32.floor(gx)
+                    let sub=((gx-x)*4.0).to_u32() & 3
+                    let tile=letter(mut a,mut p.cache,mut db,run,g.id,sub,ink)
+                    let y=std.f32.round(r.y+f.y+f.ascent-g.dy)
+                    let box=base.Rect { x:x+tile.x.to_f32(),y:y+tile.y.to_f32(),w:tile.w.to_f32(),h:tile.h.to_f32() }
+                    draw(mut out,box,Brush { node:links[i],kind:1.0,tile,clip },ink,ink)
+                    pen+=g.advance
+                }
+            }
+        }
+    }
+    first
+}
+
+/// Evaluate the same transform chain as the vertex shader for pointer hits.
+/// Only controls with a moving ancestor need this; no layout or bitmap work.
+priv fn moving_hit(t:Target, data:Vec<f32>, time:f32,x:f32,y:f32) -> bool {
+    if !t.animated { return t.rect.contains(x,y) }
+    if !t.clip.contains(x,y) { return false }
+    let node=t.link
+    let m=base.IDENTITY
+    let box=t.local
+    while node!=0 {
+        let j=node*4
+        let center=base.Point { x:data[j+4],y:data[j+5] }
+        let q=Pose { x:data[j+6],y:data[j+7],sx:data[j+8],sy:data[j+9],angle:data[j+10] }
+        let opacity=data[j+3]
+        let k=j+12
+        for _ in 0..data[j+1].to_u64() {
+            let flags=data[k].to_u32()
+            let steps=data[k+4].to_u64()
+            let end=k+8+steps*16
+            let progress=if data[k+7]>0.0 { 0.0 } else { (time-data[k+1])/data[k+2] }
+            let finished=data[k+3]>=0.0 && progress>=data[k+3]
+            if finished && data[k+5]<2.0 || progress<0.0 && (data[k+5].to_u32()&1)==0 { k=end; continue }
+            progress=if finished { data[k+3] } else { std.f32.max(0.0,progress) }
+            let turn=std.f32.floor(progress)
+            if finished && turn==progress && turn>0.0 { turn-=1.0 }
+            let dir=data[k+6].to_u32()
+            let u=progress-turn
+            if ((dir&1)!=0) != (dir>=2 && turn.to_u64()%2==1) { u=1.0-u }
+            let a=k+8
+            while a+32<end && data[a+16]<u { a+=16 }
+            let b=std.num.min(a+16,end-16)
+            let f=if data[b]>data[a] { std.num.clamp((u-data[a])/(data[b]-data[a]),0.0,1.0) } else { 0.0 }
+            if f>0.0 && f<1.0 {
+                let ease=css.Easing.Bezier { x1:data[a+8].to_f64(),y1:data[a+9].to_f64(),x2:data[a+10].to_f64(),y2:data[a+11].to_f64(),name:"" }
+                f=ease.at(f.to_f64(),false).to_f32()
+            }
+            if flags&1!=0 {
+                q.angle=data[a+2]*(1.0-f)+data[b+2]*f
+                q.x=data[a+4]*(1.0-f)+data[b+4]*f
+                q.y=data[a+5]*(1.0-f)+data[b+5]*f
+                q.sx=data[a+6]*(1.0-f)+data[b+6]*f
+                q.sy=data[a+7]*(1.0-f)+data[b+7]*f
+            }
+            if flags&2!=0 { opacity=data[a+1]*(1.0-f)+data[b+1]*f }
+            if flags&16!=0 && node==t.link { box.w=data[a+3]*(1.0-f)+data[b+3]*f }
+            k=end
+        }
+        if opacity<=0.0 { return false }
+        let (sn,cs)=std.f32.sin_cos(q.angle*std.f32.PI/180.0)
+        let a=cs*q.sx
+        let b=sn*q.sx
+        let c= -sn*q.sy
+        let d=cs*q.sy
+        m=base.Affine { a,b,c,d,e:center.x+q.x-a*center.x-c*center.y,f:center.y+q.y-b*center.x-d*center.y }.mul(m)
+        node=data[j].to_u64()
+    }
+    let det=m.a*m.d-m.b*m.c
+    if det==0.0 { return false }
+    box.contains(((x-m.e)*m.d-(y-m.f)*m.c)/det,((y-m.f)*m.a-(x-m.e)*m.b)/det)
+}

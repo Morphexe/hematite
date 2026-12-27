@@ -29,20 +29,20 @@ Median times for the three pages above at 1080p, on a Ryzen 9 7950X and an RTX 4
 
 | | Hunt | Blood Bank | Vitals |
 |---|---:|---:|---:|
-| CPU, nothing changed | 0.02 µs | 0.06 µs | 0.01 µs |
-| CPU, one value changed | 25 µs | 27 µs | 19 µs |
+| CPU, nothing changed | 0.03 µs | 0.04 µs | 0.01 µs |
+| CPU, one value changed | 16 µs | 21 µs | 14 µs |
 | GPU, one draw, with backdrop blur | 13 µs | 20 µs | 15 µs |
 | GPU, one draw, without it | 3 µs | 4 µs | 4 µs |
 
 A change styles and lays out only what it touches. With [`data-virtual`](docs/pages.md#lists) the length of a list hardly
-matters: one value changed beside 100,000 rows takes 28 µs, and scrolling them 34 µs. [Benchmarks](docs/benchmarks.md) has the method, the software painter and the limits.
+matters: one value changed beside 100,000 rows takes 22 µs, and scrolling them 25 µs. [Benchmarks](docs/benchmarks.md) has the method, the software painter and the limits.
 
 ## Use it
 
 You need Blood 0.0.23 and Clang 16 or newer.
 
 ```sh
-blood pkg add github:Morphexe/hematite@v0.3.0 --path hematite --caps .Fs
+blood pkg add github:Morphexe/hematite@v0.3.1 --path hematite --caps .Fs
 ```
 
 `ui/index.html`:

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (2026-12-27)
+
+- Animations that run are kept through a change, not made again from their keyframes. Pages with many of them change in
+  about half the time.
+- A change of style looks only at the properties its `transition` names, unless that is `all`.
+
 ## 0.3.0 (2026-12-27)
 
 - `ui.list` changes rows in place. It used to need a reload, which lost scrolling and focus and took 2.5 ms at best.

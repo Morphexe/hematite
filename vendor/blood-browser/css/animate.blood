@@ -418,9 +418,21 @@ pub fn changed_props(a: Styles, ia: u32, b: Styles, ib: u32) -> Vec<u16> {
     let known:Map<(u32,u32),bool> = Map.new()
     changed_since(a,ia,b,ib,false,mut known)
 }
+/// `changed_props`, but only those of `among`, longhands in any order. Comparing colours that
+/// follow `color` is dear, and a transition names few of them.
+pub fn changed_among(a: Styles, ia: u32, b: Styles, ib: u32, among: Vec<u16>) -> Vec<u16> {
+    let known:Map<(u32,u32),bool> = Map.new()
+    if same_transition_inputs(a,ia,b,ib,false,mut known) { return [] }
+    let wanted:[u64;7] = [0;7]
+    for p in among { if p < N_LONG { wanted[p >> 6] |= 1u64 << (p & 63) } }
+    changed_in(a,ia,b,ib,wanted)
+}
 /// `changed_props` for many elements of one pass, which share `known`.
 pub fn changed_since(a: Styles, ia: u32, b: Styles, ib: u32, one_pool:bool, mut known:Map<(u32,u32),bool>) -> Vec<u16> {
     if same_transition_inputs(a,ia,b,ib,one_pool,mut known) { return [] }
+    changed_in(a,ia,b,ib,[std.u64.MAX;7])
+}
+priv fn changed_in(a: Styles, ia: u32, b: Styles, ib: u32, wanted: [u64;7]) -> Vec<u16> {
     let mask = a.resolved[ia].props.bits
     for j in 0..mask.len() { mask[j] |= b.resolved[ib].props.bits[j] }
     inherited_bits(a,ia,mut mask)
@@ -433,7 +445,7 @@ pub fn changed_since(a: Styles, ia: u32, b: Styles, ib: u32, one_pool:bool, mut 
     // comparison and the transition event ordering.
     let ids:Vec<u16> = []
     for j in 0..mask.len() {
-        let word = mask[j]
+        let word = mask[j] & wanted[j]
         while word != 0 {
             let p = j.to_u16()*64 + word.trailing_zeros().to_u16()
             if changed_value(a,ia,b,ib,p,same_color) { ids.push(p) }

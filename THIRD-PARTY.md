@@ -21,7 +21,7 @@ The first commit of this repository adds the vendored packages unmodified, so
 `git diff 3c2a638 -- vendor` shows every change Hematite made: private CSS fields are read through accessors, for
 Blood 0.0.23; `css.transform_ops` and `paint.glyph_mask` are exported; and two helpers that extended `std` types in
 `layout` are plain functions, because Blood refuses such extensions in packages that a project downloads; and partial layout asks a container again
-when the widths it was given are no longer known (`Work.asked`), which upstream misses.
+when the widths it was given are no longer known (`Work.asked`), which upstream misses; and `css.changed_among` compares only the properties it is asked for.
 Upstream's separate test files are left out.
 
 The scenes, icons and interfaces in `examples/` were made for this repository and are under its MIT license.

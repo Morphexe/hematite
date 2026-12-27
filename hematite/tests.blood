@@ -232,3 +232,62 @@ test "a case clicks, checks and reports the first failure" {
         assert run_case("{\"width\":320",CaseOptions {}).status==2
     }
 }
+
+test "asking for some changed properties gives those of all that changed" {
+    let rules="p{border:1px solid;font-size:12px}.a{color:red;margin:3px;opacity:.5;background:blue}.b{color:blue;padding:2px;font-size:20px;transform:scale(2);border-width:3px}"
+    let .Some(p)=compile("<p>x</p><p class='a'>x</p><p class='b'>x<i>y</i></p><p class='a b'>x</p>",rules,300,200) else { assert false; return }
+    p.styles=p.engine.style_all(mut p.doc)
+    let st=p.styles
+    let ids=[s for s in st.of_node if s!=css.NO_STYLE]
+    let found=0u64
+    for x in ids { for y in ids {
+        let every=css.changed_props(st,x,st,y)
+        found+=every.len()
+        for step in [1u16,2,3,7] {
+            let among=[q for q in 1u16..600 if q%step==0]
+            assert css.changed_among(st,x,st,y,among)==[q for q in every if among.contains(q)]
+        }
+        assert css.changed_among(st,x,st,y,[]).is_empty()
+    } }
+    assert found>50
+}
+
+test "an animation keeps its time through other changes, and starts again when its style says so" {
+    let rules="body{margin:0}p{animation:go 1s linear infinite}.slow{animation-timing-function:ease-in}.other{animation-name:back}@keyframes go{0%{opacity:0}100%{opacity:1}}@keyframes back{0%{opacity:1}100%{opacity:0}}"
+    let .Some(page)=compile("<body data-render='gpu'><p class='{{c}}'>{{n}}</p></body>",rules,300,200) else { assert false; return }
+    let ui=Ui { pages:[move page] }
+    ui.set("c","")
+    ui.set("n","1")
+    ui.update(Model {},-1.0,-1.0,0.25)
+    let start=ui.pages[0].tracks[0].start
+    let last=""
+    for c in ["","slow","slow","other",""] {
+        ui.set("c",c)
+        ui.set("n","${ui.clock}")
+        ui.update(Model {},-1.0,-1.0,0.25)
+        let t=ui.pages[0].tracks
+        assert t.len()==1 && t[0].frames.len()==2
+        assert t[0].name==if c=="other" { "back" } else { "go" }
+        assert t[0].ease==if c=="slow" { "ease-in" } else { "linear" }
+        assert t[0].frames[0].ease.text()==css.ease_named(t[0].ease).text()
+        let first=t[0].frames[0].decls.get("opacity")
+        assert first==if c=="other" { "1" } else { "0" }
+        let kept=c!="other" && last!="other"
+        assert (t[0].start==start)==kept
+        last=c.clone()
+    }
+}
+
+test "an animation that is asked to start again does, though its style is the same" {
+    let .Some(page)=compile("<body data-render='gpu'><p>x</p></body>","p{animation:go 1s linear}@keyframes go{0%{opacity:0}100%{opacity:1}}",300,200) else { assert false; return }
+    let ui=Ui { pages:[move page] }
+    ui.update(Model {},-1.0,-1.0,0.25)
+    let node=ui.pages[0].tracks[0].node
+    ui.pages[0].changed=true
+    ui.update(Model {},-1.0,-1.0,0.25)
+    assert ui.pages[0].tracks[0].start==0.25
+    ui.pages[0].restart.push(node)
+    ui.pages[0].changed=true
+    ui.update(Model {},-1.0,-1.0,0.25)
+    assert ui.pages[0].tracks.len()==1 && ui.pages[0].tracks[0].start==0.75
+}

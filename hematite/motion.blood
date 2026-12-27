@@ -15,6 +15,8 @@ struct Track {
     direction: str = "normal"
     fill: str = "none"
     paused: bool = false
+    /// The timing function that the frames were made with.
+    ease: str = ""
     frames: Vec<css.AnimFrame>
 }
 
@@ -47,12 +49,30 @@ priv fn frames(rule: css.RawRule, ease: css.Easing) -> Vec<css.AnimFrame> {
     out
 }
 
-priv fn transition(st: css.Styles, id: u32, p: u16) -> Option<u64> {
-    let props = css.list_of(st, id, css.prop.TRANSITION_PROPERTY)
+/// What each item of `transition-property` names.
+priv fn moving_props(st: css.Styles, id: u32) -> Vec<u16> { [css.prop_find(name) for name in css.list_of(st,id,css.prop.TRANSITION_PROPERTY)] }
+
+priv fn longhands(st: css.Styles, id: u32, props: Vec<u16>) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for q in props {
+        if !css.is_short(q) { out.push(q); continue }
+        let k: u16 = 0
+        loop {
+            let l = css.short_long(q,k)
+            if l == 0 { break }
+            out.push(css.physical_in(st,id,l))
+            k += 1
+        }
+    }
+    out
+}
+
+/// The last item that covers a longhand.
+priv fn transition(st: css.Styles, id: u32, props: Vec<u16>, p: u16) -> Option<u64> {
     let i = props.len()
     while i > 0 {
         i -= 1
-        let q = css.prop_find(props[i])
+        let q = props[i]
         if q == css.prop.ALL || q == p { return .Some(i) }
         if css.is_short(q) {
             let k: u16 = 0
@@ -111,15 +131,15 @@ priv fn restyle(mut p: Page, whole: bool) {
         old = p.engine.take_old()
     }
     p.doc.changes.clear()
-    let next = if old is .Some(before) { tracks(mut p.engine,p.doc,p.styles,before,was,p.tracks,p.restart,p.clock,p.fresh) }
-        else { tracks(mut p.engine,p.doc,p.styles,p.styles,was,p.tracks,p.restart,p.clock,p.fresh) }
+    let next = if old is .Some(before) { tracks(mut p.engine,p.doc,p.styles,before,was,mut p.tracks,p.restart,p.clock,p.fresh) }
+        else { tracks(mut p.engine,p.doc,p.styles,p.styles,was,mut p.tracks,p.restart,p.clock,p.fresh) }
     p.tracks = move next
     p.restart.clear()
 }
 
 /// `was` gives the style of each node before the change, in `before`. A new
 /// page has no transitions: its first styles are where it starts.
-priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css.Styles, was: Vec<u32>, old: Vec<Track>, restart: Vec<base.NodeId>, now: f64, fresh: bool) -> Vec<Track> {
+priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css.Styles, was: Vec<u32>, mut old: Vec<Track>, restart: Vec<base.NodeId>, now: f64, fresh: bool) -> Vec<Track> {
     let out: Vec<Track> = []
     // Tracks are in node order, so one pass over both finds those of each node.
     let from = 0u64
@@ -134,16 +154,35 @@ priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css
         if id == css.NO_STYLE || same && from == to && !fresh && restart.is_empty() { continue }
         if !(doc.nodes[j].kind is .Element) { continue }
         let node = base.NodeId { ix: j.to_u32() }
+        let again = restart.contains(node)
+        if same && !fresh && !again {
+            // Nothing new here: what runs goes on, until a transition is over.
+            for k in from..to {
+                if old[k].property != 0 && now >= old[k].start+old[k].delay+old[k].duration { continue }
+                out.push(std.mem.replace(mut old[k],Track { node,start:0.0,duration:0.0,delay:0.0,frames:[] }))
+            }
+            continue
+        }
         if css.has_animation(st,id) {
-            let again = restart.contains(node)
             let names = css.list_of(st,id,css.prop.ANIMATION_NAME)
             for i in 0..names.len() {
-                let .Some(rule) = e.keyframes(names[i]) else { continue }
                 let duration = seconds(nth(st,id,css.prop.ANIMATION_DURATION,i))
                 if duration <= 0.0 { continue }
                 let count = nth(st,id,css.prop.ANIMATION_ITERATION_COUNT,i)
                 let start = now
-                if !again { for k in from..to { if old[k].name == names[i] && old[k].index == i { start = old[k].start } } }
+                let ease = nth(st,id,css.prop.ANIMATION_TIMING_FUNCTION,i)
+                let list: Vec<css.AnimFrame> = []
+                let known = false
+                for k in from..to {
+                    if old[k].name != names[i] || old[k].index != i { continue }
+                    if !again { start = old[k].start }
+                    // The rules of a page never change, so neither do the frames.
+                    if old[k].ease == ease { list = std.mem.replace(mut old[k].frames,[]); known = true }
+                }
+                if !known {
+                    let .Some(rule) = e.keyframes(names[i]) else { continue }
+                    list = frames(rule,css.ease_named(ease))
+                }
                 out.push(Track {
                     node, name: names[i].clone(), index: i, start, duration,
                     delay: seconds(nth(st,id,css.prop.ANIMATION_DELAY,i)),
@@ -151,20 +190,28 @@ priv fn tracks(mut e: css.Engine, doc: dom.Document, st: css.Styles, before: css
                     direction: nth(st,id,css.prop.ANIMATION_DIRECTION,i),
                     fill: nth(st,id,css.prop.ANIMATION_FILL_MODE,i),
                     paused: nth(st,id,css.prop.ANIMATION_PLAY_STATE,i) == "paused",
-                    frames: frames(rule, css.ease_named(nth(st,id,css.prop.ANIMATION_TIMING_FUNCTION,i)))
+                    ease: move ease, frames: move list
                 })
             }
         }
+        let moves = css.has_transition(st,id)
         let changed: Vec<u16> = []
-        if !fresh && !same && last != css.NO_STYLE { changed = css.changed_props(before,last,st,id) }
+        let props = if moves { moving_props(st,id) } else { [] }
+        if (moves || from != to) && !fresh && !same && last != css.NO_STYLE {
+            changed = if props.contains(css.prop.ALL) { css.changed_props(before,last,st,id) } else {
+                let among = longhands(st,id,props)
+                for k in from..to { if old[k].property != 0 { among.push(old[k].property) } }
+                css.changed_among(before,last,st,id,among)
+            }
+        }
         // What runs goes on, unless its value has changed again.
         for k in from..to {
             let a = old[k]
             if a.property != 0 && now < a.start+a.delay+a.duration && !changed.contains(a.property) { out.push(a.clone()) }
         }
-        if changed.is_empty() || !css.has_transition(st,id) { continue }
+        if changed.is_empty() || !moves { continue }
         for p in changed {
-            let .Some(i) = transition(st,id,p) else { continue }
+            let .Some(i) = transition(st,id,props,p) else { continue }
             let duration = seconds(nth(st,id,css.prop.TRANSITION_DURATION,i))
             if duration <= 0.0 { continue }
             let ease = css.ease_named(nth(st,id,css.prop.TRANSITION_TIMING_FUNCTION,i))

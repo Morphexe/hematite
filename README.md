@@ -23,6 +23,20 @@ These recordings are the [examples](examples) in this repository, drawn by its [
 
 Hematite is early (0.1): expect the API to change. It is developed on Windows, and CI also tests it on Linux.
 
+## Speed
+
+Median times for the three pages above at 1080p, on a Ryzen 9 7950X and an RTX 4090:
+
+| | Hunt | Blood Bank | Vitals |
+|---|---:|---:|---:|
+| CPU, nothing changed | 0.07 µs | 0.07 µs | 0.06 µs |
+| CPU, one value changed | 168 µs | 150 µs | 82 µs |
+| GPU, one draw, with backdrop blur | 13 µs | 21 µs | 16 µs |
+| GPU, one draw, without it | 4 µs | 4 µs | 4 µs |
+
+A change lays out the whole page again, so cost grows with its size: with 1000 rows in a list it is 8.7 ms.
+[Benchmarks](docs/benchmarks.md) has the method, the software painter and the limits.
+
 ## Use it
 
 You need Blood 0.0.23 and Clang 16 or newer.

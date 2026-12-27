@@ -1,0 +1,69 @@
+/// CPU cost of Ui.update for one page. Run by tools/bench.py, which prepares the folder.
+namespace bench
+
+priv fn at(sorted: Vec<u64>, percent: u64) -> u64 { sorted[(sorted.len()-1)*percent/100] }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 5 { std.sys.Stdio.eprintln("usage: bench FOLDER BINDING WIDTH HEIGHT ROWS"); return 2 }
+    let width = (std.num.parse_u64(args[2]) ?? 0).to_u32()
+    let height = (std.num.parse_u64(args[3]) ?? 0).to_u32()
+    let ui = hematite.Ui { directory:args[0].clone() }
+    for name in ["health","mana","boss","rate","volume","coins"] { ui.set(name,"50") }
+    for name in ["candles","hunter","frenzy","query"] { ui.set(name,"") }
+    ui.set("state","Resting")
+    ui.set("chosen","nothing")
+    let rows: Vec<hematite.Item> = []
+    for i in 0..(std.num.parse_u64(args[4]) ?? 0) {
+        rows.push(hematite.Item { key:"${i%10}",title:"Vial of blood, lot $i",detail:"${i*7%300}" })
+    }
+    ui.list("goods",move rows)
+
+    if !ui.reload(width,height) { std.sys.Stdio.eprintln(ui.error); return 1 }
+    let model = hematite.Model { key:'1' }
+    ui.update(model,-1.0,-1.0,0.0)
+
+    // Let entrances finish and every digit reach the atlas.
+    for i in 0u64..120 {
+        ui.set(args[1],"${10+i%90}")
+        ui.update(model,-1.0,-1.0,1.0/60.0)
+    }
+
+    // One value changes every frame: bindings, style, layout and display list.
+    ui.profile = true
+    ui.style_ns = 0
+    ui.layout_ns = 0
+    ui.draw_ns = 0
+    let changed: Vec<u64> = []
+    let started = std.perf.now_ns()
+    let i: u64 = 0
+    while i < 1000 && (i < 30 || std.perf.now_ns()-started < 1_000_000_000) {
+        let t = std.perf.now_ns()
+        ui.set(args[1],"${10+i%90}")
+        ui.update(model,-1.0,-1.0,1.0/60.0)
+        changed.push(std.perf.now_ns()-t)
+        i += 1
+    }
+    changed.sort()
+    let style = ui.style_ns/i
+    let layout = ui.layout_ns/i
+    let list = ui.draw_ns/i
+    ui.profile = false
+
+    // Nothing changes. Transitions end first; endless animations keep running.
+    for _ in 0..120 { ui.update(model,-1.0,-1.0,1.0/60.0) }
+    let version = ui.version
+    let allocs = std.perf.heap_allocs()
+    let idle: Vec<u64> = []
+    let n: u64 = if ui.draws > 0 { 1000 } else { 1 }
+    for _ in 0..100 {
+        let t = std.perf.now_ns()
+        for _ in 0..n { ui.update(model,-1.0,-1.0,1.0/60.0) }
+        idle.push((std.perf.now_ns()-t)/n)
+    }
+    let idle_allocs = std.perf.heap_allocs()-allocs
+    let rebuilt = ui.version-version
+    idle.sort()
+    std.sys.Stdio.eprintln("change_p50=${at(changed,50)} change_p99=${at(changed,99)} frames=$i style=$style layout=$layout paint=$list idle_p50=${at(idle,50)} idle_p99=${at(idle,99)} idle_frames=${n*100} idle_allocs=$idle_allocs idle_rebuilt=$rebuilt instances=${ui.draws} commands=${ui.header.len()*4} atlas=${ui.atlas.bytes.len()}")
+    0
+}

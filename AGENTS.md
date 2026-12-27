@@ -49,4 +49,5 @@ for name in rpg shop vitals; do python replay.py examples/$name/case.json; done
 - `hematite/draw.blood` writes the command stream, `shaders/` reads it and `moving_hit` repeats its motion for the pointer.
   Change them together, and [docs/rendering.md](docs/rendering.md) too.
 - After a visible change, render the examples again into `docs/media/` with `tools/preview.py`.
+- For speed, see [docs/benchmarks.md](docs/benchmarks.md). Measure with nothing else running, and compare with the build before.
 - Keep `vendor/` as upstream has it. If a change there cannot be avoided, list it in [THIRD-PARTY.md](THIRD-PARTY.md).

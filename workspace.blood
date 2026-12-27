@@ -1,6 +1,6 @@
 /// Hematite, its replay tool and examples. The Blood Browser packages under
 /// `vendor/` do the HTML, CSS, text and layout work; see THIRD-PARTY.md.
 Workspace {
-    members: ["hematite", "vendor/blood-browser/*", "tools/replay", "examples/minimal"]
+    members: ["hematite", "vendor/blood-browser/*", "tools/replay", "tools/bench", "examples/minimal"]
     toolchain: "0.0.23"
 }

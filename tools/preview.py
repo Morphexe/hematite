@@ -74,7 +74,7 @@ def pointers(rows, steps, fps):
 
 
 class Renderer:
-    def __init__(self, width, height, scene):
+    def __init__(self, width, height, scene, blur=True):
         self.size = (width, height)
         self.gl = moderngl.create_standalone_context(require=430)
         picture = Image.open(scene).convert("RGB") if scene else Image.new("RGB", self.size, "#17100f")
@@ -84,7 +84,7 @@ class Renderer:
         texture = self.gl.texture(self.size, 3, self.scene.tobytes(), alignment=1)
         texture.repeat_x = texture.repeat_y = False
         texture.use(2)
-        define = "#version 460\n#define HEMATITE_SCENE"
+        define = "#version 460\n"+("#define HEMATITE_SCENE" if blur else "")
         vert, frag = ((ROOT/f"shaders/hematite.{s}").read_text(encoding="utf8").replace("#version 460", define, 1)
                       for s in ("vert", "frag"))
         self.program = self.gl.program(vertex_shader=vert, fragment_shader=frag)
@@ -92,7 +92,7 @@ class Renderer:
         self.target = self.gl.framebuffer([self.gl.texture(self.size, 4)])
         self.atlas = self.commands = None
 
-    def draw(self, commands, atlas):
+    def upload(self, commands, atlas):
         first, draws = np.frombuffer(commands, "<u4", 2)
         clock = np.frombuffer(commands, "<f4", 1, 8)[0]
         if self.commands:
@@ -107,11 +107,18 @@ class Renderer:
         for name, value in dict(VIEWPORT=self.size, FIRST=int(first), TIME=float(clock)).items():
             if name in self.program:
                 self.program[name].value = value
+        self.draws = int(draws)
         self.target.use()
-        self.target.clear()
         self.gl.enable(moderngl.BLEND)
         self.gl.blend_func = moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA
-        self.vao.render(moderngl.TRIANGLES, vertices=6, instances=int(draws))
+
+    def submit(self):
+        self.vao.render(moderngl.TRIANGLES, vertices=6, instances=self.draws)
+
+    def draw(self, commands, atlas):
+        self.upload(commands, atlas)
+        self.target.clear()
+        self.submit()
         # The shader puts the first row at the bottom of clip space, as Vulkan does at
         # the top, so rows arrive in picture order.
         data = np.frombuffer(self.target.read(components=4, alignment=1), "u1").reshape(self.size[1], self.size[0], 4)

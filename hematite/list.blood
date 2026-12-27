@@ -118,6 +118,26 @@ priv fn tokens(item:Item) -> Vec<(str,str)> {
     [("{{item.key}}",item.key.clone()),("{{item.title}}",item.title.clone()),("{{item.detail}}",item.detail.clone())]
 }
 
+/// The template's text with the fields of an item. As fill does, but without a copy of each
+/// field: a search does this for every row.
+priv fn searched(template:str,item:Item) -> str {
+    let out=""
+    let from=0u64
+    let i=0u64
+    while i<template.len() {
+        if template.byte(i)!='{' { i+=1; continue }
+        let rest=template[i..]
+        let size=if rest.starts_with("{{item.key}}") { 12u64 } else if rest.starts_with("{{item.title}}") { 14 } else if rest.starts_with("{{item.detail}}") { 15 } else { 0 }
+        if size==0 { i+=1; continue }
+        out.push(template[from..i])
+        out.push(if size==12 { item.key } else if size==14 { item.title } else { item.detail })
+        i+=size
+        from=i
+    }
+    out.push(template[from..])
+    out
+}
+
 priv fn put(mut d:dom.Document,s:Slot,value:str) {
     if s.attr==base.NO_ATOM {
         if d.at(s.node).text!=value { d.set_text(s.node,value) }
@@ -313,7 +333,7 @@ priv fn renew(mut p:Page,items:Items,edit:Edit,values:Vec<(str,str)>) -> bool {
             let same=!list.dragged && edit.old==edit.now
             if same && !list.query.is_empty() {
                 for i in edit.head..edit.now-edit.tail {
-                    if list.shown.contains(i.to_u32())!=unorm.lower(fill(list.text,tokens(items.rows[i]))).contains(list.query) { same=false; break }
+                    if list.shown.contains(i.to_u32())!=unorm.lower(searched(list.text,items.rows[i])).contains(list.query) { same=false; break }
                 }
             }
             if !same { sift(p,mut list,items.rows,false); list.moved=true }
@@ -383,7 +403,7 @@ priv fn sift(p:Page,mut list:List,items:Vec<Item>,narrower:bool) {
     let among=if narrower && !list.query.is_empty() && query.contains(list.query) { std.mem.replace(mut list.shown,[]) } else { list.order.clone() }
     let out:Vec<u32> = []
     for id in among {
-        if list.texts[id].is_none() { list.texts[id]=.Some(unorm.lower(fill(list.text,tokens(items[id])))) }
+        if list.texts[id].is_none() { list.texts[id]=.Some(unorm.lower(searched(list.text,items[id]))) }
         if list.texts[id] is .Some(text) && text.contains(query) { out.push(id) }
     }
     list.shown=move out

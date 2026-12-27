@@ -403,3 +403,10 @@ test "a focused row that scrolls out of the window has the focus when it is back
     for _ in 0..40 { let _=ui.wheel(480.0,300.0,true); ui.update(Model {},480.0,300.0,0.016) }
     assert ui.pages[0].focus.is_none()
 }
+
+test "text for searching is what filling the template gives" {
+    let item=Item { key:"7",title:"{{item.key}} żółć",detail:"" }
+    for text in ["","{{item.title}}","a{{item.key}}b{ {{item.detail}}{{other}}{","{{{item.key}}}","ż{{item.title}}ż"] {
+        assert searched(text,item)==fill(text,tokens(item))
+    }
+}

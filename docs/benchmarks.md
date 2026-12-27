@@ -48,7 +48,7 @@ unless the list has `data-virtual`. Then only rows near the view exist ("windowe
 - **Change one row** is `ui.list` with one new number. It compares all rows with the old ones, which is most of the time
   for 100,000. **By its number** is `ui.list_row`, which does not.
 - **Type a letter** filters. An ordinary list hides or shows each row. A window reads the text of every row for the first
-  letter, about 20 ms for 100,000, and remembers it: later letters are the median here.
+  letter, 0.5 ms for 1000 and 30 ms for 100,000, and remembers it: later letters are the median here.
 
 `hematite/lockstep_tests.blood` compares partial updates with full ones after random actions. They have to be the same
 bit for bit.

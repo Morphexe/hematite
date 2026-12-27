@@ -1,13 +1,66 @@
-/// Runs one request written by replay.py and prints a JSON object per step.
+/// Replays a case and prints its JSON report. See AGENTS.md.
 namespace replay
+
+const USAGE:str = "usage: blood run replay.main -- CASE.json [--ui FOLDER] [--size WIDTH HEIGHT] [--inspect SELECTOR] [--style PROPERTY]... [--software] [--png NEW.png] | --describe"
+
+priv fn options(args:Vec<str>,mut case:str) -> Option<hematite.CaseOptions> {
+    let o=hematite.CaseOptions { directory:"" }
+    let i:u64=0
+    while i<args.len() {
+        let a=args[i].clone()
+        if a=="--software" { o.software=true; i+=1; continue }
+        if !a.starts_with("--") {
+            if !case.is_empty() { return .None }
+            case=move a
+            i+=1
+            continue
+        }
+        let count:u64=if a=="--size" { 2 } else { 1 }
+        if i+count>=args.len() { return .None }
+        let value=args[i+1].clone()
+        match a {
+            "--ui" => o.directory=move value
+            "--inspect" => o.inspect=move value
+            "--style" => o.styles.push(move value)
+            "--png" => o.png=move value
+            "--size" => {
+                o.width=((try std.num.parse_u64(value)).ok()?).to_u32()
+                o.height=((try std.num.parse_u64(args[i+2])).ok()?).to_u32()
+                if o.width==0 || o.height==0 { return .None }
+            }
+            _ => return .None
+        }
+        i+=count+1
+    }
+    if case.is_empty() || !o.styles.is_empty() && o.inspect.is_empty() { return .None }
+    .Some(move o)
+}
+
+/// The folder a path is in, with either kind of slash.
+priv fn folder(path:str) -> str {
+    let i=path.len()
+    while i>0 {
+        i-=1
+        if path.byte(i)=='/' || path.byte(i)=='\\' { return if i==0 { "/" } else { path[0..i].clone() } }
+    }
+    "."
+}
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args=std.os.args()
-    if args.len()!=1 { std.sys.Stdio.eprintln("usage: hematite-replay REQUEST.json"); return 2 }
-    let result=hematite.run_scenario(args[0])
-    for row in result.rows {
-        if (try std.sys.Stdio.write_out("$row\n")).is_err() { return 2 }
+    if args.len()==1 && args[0]=="--describe" {
+        return if (try std.sys.Stdio.write_out("${hematite.describe_cases()}\n")).is_ok() { 0 } else { 2 }
     }
-    if !result.error.is_empty() { std.sys.Stdio.eprintln(result.error) }
-    result.status
+    let path=""
+    let .Some(o)=options(args,mut path) else { std.sys.Stdio.eprintln(USAGE); return 2 }
+    if o.directory.is_empty() { o.directory=folder(path) }
+    if !o.png.is_empty() && (!o.png.ends_with(".png") || (try std.sys.Fs.read(o.png)).is_ok()) {
+        std.sys.Stdio.eprintln("--png needs an unused .png path")
+        return 2
+    }
+    let text:Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(source)=text else { std.sys.Stdio.eprintln("$path: cannot read UTF-8 text"); return 2 }
+    let report=hematite.run_case(source,o)
+    if (try std.sys.Stdio.write_out("${report.json}\n")).is_err() { return 2 }
+    report.status
 }

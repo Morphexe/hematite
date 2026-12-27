@@ -19,7 +19,7 @@ These recordings are the [examples](examples) in this repository, drawn by its [
 - **Any renderer.** The library makes a command buffer and an atlas. Shaders for Vulkan and OpenGL 4.6 are
   included, and a software painter covers the rest.
 - **Hot reload.** Edit the page while the game runs. A broken file keeps the last good one and says why.
-- **Tests without a window.** Click, type, drag and check the result from a [JSON file](AGENTS.md).
+- **Tests without a window.** Click, type, drag and check the result from a [JSON file](AGENTS.md), also in `blood test`.
 
 Hematite is early (0.1): expect the API to change. It is developed on Windows, and CI also tests it on Linux.
 
@@ -80,9 +80,10 @@ ui.update(hematite.Model {},mouse_x,mouse_y,seconds)
 git clone https://github.com/Morphexe/hematite && cd hematite
 blood pkg fetch
 blood test hematite
-python replay.py examples/shop/case.json        # prints a JSON report
+blood run replay.main -- examples/shop/case.json    # prints a JSON report
 
-python -m pip install moderngl numpy pillow     # and ffmpeg, for GIFs
+# To record a GIF of the GPU picture, the only part that needs Python (and ffmpeg):
+python -m pip install moderngl numpy pillow
 python tools/preview.py examples/shop/case.json shop.gif
 ```
 

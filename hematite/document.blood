@@ -68,6 +68,8 @@ pub struct Ui {
     pub document: str = "index.html"
     pub stylesheet: str = "style.css"
     pub font_files: Vec<str> = system_fonts()
+    /// Use the software painter even if the page asks for the GPU. Read by reload.
+    pub software: bool = false
     /// Text shown in `#notice` after a drag changed the order.
     pub reorder_notice: str = "Order updated"
     /// Why the last reload kept the previous document; empty after success.
@@ -492,6 +494,7 @@ pub fn Ui.reload(mut ui: Ui, w: u32, h: u32) -> bool needs { std.sys.Fs } {
     let db=fonts.FontDb.new()
     let missing=resources(mut next,mut db,ui.directory)
     if !missing.is_empty() { ui.error="$page_path: $missing"; return false }
+    if ui.software { next.gpu=false }
     next.markup=move markup
     next.rules=move rules
     for file in ui.font_files {

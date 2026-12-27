@@ -1,0 +1,356 @@
+/// JSON cases: load a page, perform steps, check what happened. No window, no GPU.
+/// Used by tools/replay, and by a game's own tests through run_case.
+namespace hematite
+
+pub struct CaseOptions {
+    pub directory:str="ui"
+    /// Zero keeps the size in the case.
+    pub width:u32=0
+    pub height:u32=0
+    /// A selector to report after the last step, with these computed styles.
+    pub inspect:str=""
+    pub styles:Vec<str> = []
+    pub software:bool=false
+    /// Save the final picture of the software painter here.
+    pub png:str=""
+}
+
+/// Status 0 passed, 1 is a failed action or check, 2 is input that did not load.
+pub struct Report {
+    pub status:u8
+    pub json:str
+}
+
+struct CaseError { message:str }
+
+struct Planned { command:Command, expect:Option<std.json.Value> }
+
+priv fn operations() -> Vec<(str,str)> {
+    [
+        ("inspect","CSS selector; optional properties array, returns all matches"),
+        ("click","unique CSS selector; pointer press and release"),
+        ("hover","unique CSS selector"),
+        ("drag","[unique source selector, unique destination selector]"),
+        ("wheel","[unique selector, up or down]"),
+        ("toggle","element ID without #"),
+        ("advance","nonnegative milliseconds of simulated UI time"),
+        ("type","text for the focused editor; a backspace character erases"),
+        ("key","Tab, Shift+Tab, Enter, Space or Escape"),
+        ("select","one ASCII action key to mark selected, not an input event"),
+        ("sample","{chart name: nonnegative number}"),
+        ("set","{binding name: string}"),
+        ("leave","true"),
+        ("png","new file for the picture; software painter only"),
+        ("frame","path prefix for .commands and .atlas, what a renderer uploads; GPU mode only")
+    ]
+}
+priv fn metric_fields() -> Vec<str> { ["atlas_bytes","clock","draws","events","gpu","key","layouts","paints","sounds"] }
+priv fn element_fields() -> Vec<str> {
+    ["attributes","box","contains","disabled","focused","hittable","hovered","node","parent","selected","styles","tag","text","visible"]
+}
+
+/// The protocol as JSON, for people and coding agents.
+pub fn describe_cases() -> str {
+    let ops="{"
+    for op in operations() {
+        if ops.len()>1 { ops.push(",") }
+        ops.push("${quoted(op.0)}:${quoted(op.1)}")
+    }
+    ops.push("}")
+    let inspect=element_fields()
+    inspect.push("count")
+    let out="{\"version\":1,\"example\":\"examples/rpg/case.json\",\"required\":[\"width\",\"height\",\"steps\"],\"optional\":[\"bindings\",\"lists\"],"
+    out.push("\"step\":\"One operation, optional expect object. Only inspect accepts properties.\",\"operations\":")
+    out.push(ops)
+    out.push(",\"expect\":${std.json.encode<Vec<str>>(metric_fields())},\"inspect_expect\":${std.json.encode<Vec<str>>(inspect)},")
+    out.push("\"coordinates\":\"[x,y,width,height] CSS pixels, top left origin\",")
+    out.push("\"exit\":{\"0\":\"passed\",\"1\":\"action or expectation failed\",\"2\":\"invalid input or load failure\"}}")
+    out
+}
+
+priv fn quoted(s:str) -> str { std.json.encode<str>(s) }
+
+priv fn need(ok:bool,message:str) fails { CaseError } {
+    if !ok { fail CaseError { message:message.clone() } }
+}
+
+priv fn among(names:Vec<str>,name:str) -> bool { names.contains(name) }
+
+priv fn members(v:std.json.Value) -> Vec<str> {
+    let out:Vec<str> = []
+    if v is .Object { keys,.. } { for i in 0..v.len() { out.push(keys[i].clone()) } }
+    out
+}
+
+priv fn text_of(v:std.json.Value,what:str) -> str fails { CaseError } {
+    let .Some(s)=v.as_str() else { fail CaseError { message:"$what: expected a string" } }
+    s
+}
+
+priv fn number_of(v:std.json.Value,what:str) -> f64 fails { CaseError } {
+    let n=v.as_f64() ?? -1.0
+    need(n>=0.0,"$what: expected a nonnegative number")?
+    n
+}
+
+priv fn command(op:str,v:std.json.Value) -> Command fails { CaseError } {
+    let c=Command { op:op.clone(),selector:"",value:"",name:"",number:0.0,properties:[] }
+    match op {
+        "inspect" | "click" | "hover" => c.selector=text_of(v,op)?
+        "drag" | "wheel" => {
+            need(v.is_array() && v.len()==2,"$op: expected two strings")?
+            if v.at_view(0) is .Some(a) { c.selector=text_of(a,op)? }
+            if v.at_view(1) is .Some(b) { c.value=text_of(b,op)? }
+            need(op!="wheel" || c.value=="up" || c.value=="down","wheel: direction must be up or down")?
+        }
+        "set" | "sample" => {
+            let names=members(v)
+            need(names.len()==1,"$op: expected one name and value")?
+            c.name=names[0].clone()
+            if v.get_view(c.name) is .Some(value) {
+                if op=="set" { c.value=text_of(value,op)? } else { c.number=number_of(value,op)? }
+            }
+        }
+        "key" => {
+            let name=text_of(v,op)?
+            c.number=match name { "Tab" | "Shift+Tab" => 9.0, "Enter" => 13.0, "Space" => 32.0, "Escape" => 27.0, _ => 0.0 }
+            need(c.number>0.0,"key: expected Tab, Shift+Tab, Enter, Space or Escape")?
+            if name=="Shift+Tab" { c.value="shift" }
+        }
+        "select" => {
+            let name=text_of(v,op)?
+            need(name.len()==1,"select: expected one ASCII letter or digit")?
+            let key=name.byte(0)
+            if key>='a' && key<='z' { key-=32 }
+            need(key>='0' && key<='9' || key>='A' && key<='Z',"select: expected one ASCII letter or digit")?
+            c.number=key.to_f64()
+        }
+        "advance" => c.number=number_of(v,op)?
+        "toggle" => c.name=text_of(v,op)?
+        "leave" => need(v.as_bool() ?? false,"use leave: true")?
+        _ => c.value=text_of(v,op)?
+    }
+    c
+}
+
+priv fn planned(raw:std.json.Value) -> Planned fails { CaseError } {
+    need(raw.is_object(),"expected an object")?
+    let op=""
+    for name in members(raw) {
+        if name=="expect" || name=="properties" { continue }
+        need(op.is_empty(),"more than one operation: $op, $name")?
+        let known=false
+        for o in operations() { if o.0==name { known=true } }
+        need(known,"unknown operation $name")?
+        op=name.clone()
+    }
+    need(!op.is_empty(),"no operation")?
+    let .Some(argument)=raw.get_view(op) else { fail CaseError { message:"no operation" } }
+    let c=command(op,argument)?
+    if raw.get_view("properties") is .Some(list) {
+        need(op=="inspect","only inspect reads properties")?
+        need(list.is_array(),"properties: expected a list of strings")?
+        for i in 0..list.len() { if list.at_view(i) is .Some(v) { c.properties.push(text_of(v,"properties")?) } }
+    }
+    let .Some(expect)=raw.get_view("expect") else { return Planned { command:move c,expect:.None } }
+    need(expect.is_object(),"expect: expected an object")?
+    for name in members(expect) {
+        let known=metric_fields().contains(name) || op=="inspect" && (name=="count" || element_fields().contains(name))
+        need(known,"unsupported expectation $name")?
+    }
+    if op=="inspect" && expect.get_view("styles") is .Some(styles) {
+        need(styles.is_object(),"styles: expected an object")?
+        for name in members(styles) { if !c.properties.contains(name) { c.properties.push(name.clone()) } }
+    }
+    Planned { command:move c,expect:.Some(expect.to_owned()) }
+}
+
+priv fn rows_of(name:str,v:std.json.Value) -> Vec<Item> fails { CaseError } {
+    need(v.is_array(),"$name: expected a list")?
+    let rows:Vec<Item> = []
+    for i in 0..v.len() {
+        let .Some(raw)=v.at_view(i) else { continue }
+        for field in members(raw) { need(among(["key","title","detail"],field),"$name: unknown row field $field")? }
+        let .Some(key)=raw.get_view("key") else { fail CaseError { message:"$name: a row needs a key" } }
+        let .Some(title)=raw.get_view("title") else { fail CaseError { message:"$name: a row needs a title" } }
+        let item=Item { key:text_of(key,name)?,title:text_of(title,name)? }
+        if raw.get_view("detail") is .Some(detail) { item.detail=text_of(detail,name)? }
+        rows.push(move item)
+    }
+    rows
+}
+
+priv fn side(case:std.json.Value,name:str,given:u32) -> u32 fails { CaseError } {
+    if given>0 { return given }
+    let n:u64=0
+    if case.get_view(name) is .Some(v) { n=v.as_u64() ?? 0 }
+    need(n>0 && n<=32768,"$name: expected a positive integer")?
+    n.to_u32()
+}
+
+/// Whether actual has everything expected asks for. Objects may hold more.
+priv fn compare(actual:std.json.Value,expected:std.json.Value,path:str,mut errors:Vec<str>) {
+    if actual.is_object() && expected.is_object() {
+        for name in members(expected) {
+            let .Some(want)=expected.get_view(name) else { continue }
+            if actual.get_view(name) is .Some(got) { compare(got,want,"$path.$name",mut errors) }
+            else { errors.push("$path.$name: missing") }
+        }
+        return
+    }
+    let same=if actual.is_number() && expected.is_number() { actual.as_f64()==expected.as_f64() }
+        else if actual.is_array() && expected.is_array() {
+            let all=actual.len()==expected.len()
+            for i in 0..std.num.min(actual.len(),expected.len()) {
+                if actual.at_view(i) is .Some(a) && expected.at_view(i) is .Some(b) {
+                    let inner:Vec<str> = []
+                    compare(a,b,path,mut inner)
+                    if !inner.is_empty() { all=false }
+                }
+            }
+            all
+        } else { actual==expected }
+    if !same { errors.push("$path: expected ${expected.encode()}, got ${actual.encode()}") }
+}
+
+priv fn checked(row:std.json.Value,expect:std.json.Value) -> Vec<str> {
+    let errors:Vec<str> = []
+    let .Some(elements)=row.get_view("elements") else { return errors }
+    for name in members(expect) {
+        let .Some(want)=expect.get_view(name) else { continue }
+        if element_fields().contains(name) {
+            if elements.len()!=1 { errors.push("$name: expected one element, got ${elements.len()}"); continue }
+            let .Some(element)=elements.at_view(0) else { continue }
+            if name=="contains" {
+                let text=""
+                if element.get_view("text") is .Some(v) { text=v.as_str() ?? "" }
+                let .Some(part)=want.as_str() else { errors.push("contains: expected a string"); continue }
+                if !text.contains(part) { errors.push("expected ${quoted(part)} in ${quoted(text)}") }
+            } else if element.get_view(name) is .Some(got) { compare(got,want,name,mut errors) }
+        } else if row.get_view(name) is .Some(got) { compare(got,want,name,mut errors) }
+    }
+    errors
+}
+
+priv fn dictionary(fields:Vec<Field>) -> str {
+    let out="{"
+    for f in fields {
+        if out.len()>1 { out.push(",") }
+        out.push("${quoted(f.name)}:${quoted(f.value)}")
+    }
+    out.push("}")
+    out
+}
+
+priv fn squeezed(text:str) -> str {
+    let out=""
+    let gap=false
+    for i in 0..text.len() {
+        let c=text.byte(i)
+        if c==' ' || c>=9 && c<=13 { gap=true; continue }
+        if (c&192)==128 { continue }
+        if gap && !out.is_empty() { out.push(" ") }
+        gap=false
+        out.push(text[i..i+std.text.scalar_len(c)])
+    }
+    out
+}
+
+priv fn row_json(r:ProbeResult,c:Command) -> str {
+    let out="{\"step\":${r.step},\"op\":${quoted(c.op)}"
+    if !c.selector.is_empty() { out.push(",\"selector\":${quoted(c.selector)}") }
+    out.push(",\"count\":${r.elements.len()},\"elements\":[")
+    for i in 0..r.elements.len() {
+        let e=r.elements[i]
+        if i>0 { out.push(",") }
+        out.push("{\"node\":${e.node},\"parent\":${e.parent},\"tag\":${quoted(e.tag)},\"text\":${quoted(squeezed(e.text))}")
+        out.push(",\"attributes\":${dictionary(e.attributes)},\"styles\":${dictionary(e.styles)},\"box\":${std.json.encode<Vec<f32>>(e.box)}")
+        out.push(",\"visible\":${e.visible},\"focused\":${e.focused},\"hovered\":${e.hovered},\"selected\":${e.selected},\"disabled\":${e.disabled},\"hittable\":${e.hittable}}")
+    }
+    out.push("],\"events\":${std.json.encode<Vec<str>>(r.events)},\"sounds\":${std.json.encode<Vec<str>>(r.sounds)},\"key\":${r.key}")
+    out.push(",\"clock\":${std.json.encode<f32>(r.clock)},\"layouts\":${r.layouts},\"paints\":${r.paints},\"draws\":${r.draws}")
+    out.push(",\"atlas_bytes\":${r.atlas_bytes},\"gpu\":${r.gpu},\"pointer\":${std.json.encode<Vec<f32>>(r.pointer)}}")
+    out
+}
+
+/// Run one case. A failed step ends it. The report is one JSON object.
+pub fn run_case(text:str,options:CaseOptions) -> Report needs { std.sys.Fs } {
+    match try perform(text,options) {
+        .Ok(report) => report
+        .Err(e) => Report { status:2,json:"{\"version\":1,\"ok\":false,\"error\":${quoted(e.message)}}" }
+    }
+}
+
+priv fn perform(text:str,options:CaseOptions) -> Report needs { std.sys.Fs } fails { CaseError } {
+    let source=if text.starts_with("\u{feff}") { base.own(text[3..]) } else { text.clone() }
+    let case=match try std.json.Value.parse(source) {
+        .Ok(v) => v
+        .Err(e) => fail CaseError { message:"case: ${e.format_in(std.bytes.of_str(source))}" }
+    }
+    need(case.is_object(),"case: expected an object")?
+    for name in members(case) {
+        need(among(["width","height","bindings","lists","steps","scene"],name),"case: unknown field $name")?
+    }
+    let width=side(case,"width",options.width)?
+    let height=side(case,"height",options.height)?
+    let s=Session { ui:Ui { directory:options.directory.clone(),software:options.software || !options.png.is_empty() } }
+    if case.get_view("lists") is .Some(lists) {
+        need(lists.is_object(),"lists: expected an object")?
+        for name in members(lists) { if lists.get_view(name) is .Some(v) { s.ui.list(name,rows_of(name,v)?) } }
+    }
+    if case.get_view("bindings") is .Some(bindings) {
+        need(bindings.is_object(),"bindings: expected an object")?
+        for name in members(bindings) { if bindings.get_view(name) is .Some(v) { s.ui.set(name,text_of(v,name)?) } }
+    }
+    let plan:Vec<Planned> = []
+    if case.get_view("steps") is .Some(steps) {
+        need(steps.is_array(),"steps: expected a list")?
+        for i in 0..steps.len() {
+            let .Some(raw)=steps.at_view(i) else { continue }
+            match try planned(raw) {
+                .Ok(p) => plan.push(move p)
+                .Err(e) => fail CaseError { message:"step $i: ${e.message}" }
+            }
+        }
+    }
+    if !options.inspect.is_empty() {
+        plan.push(Planned { command:Command { op:"inspect",selector:options.inspect.clone(),value:"",name:"",number:0.0,properties:options.styles.clone() },expect:.None })
+    }
+    if !options.png.is_empty() {
+        plan.push(Planned { command:Command { op:"png",selector:"",value:options.png.clone(),name:"",number:0.0,properties:[] },expect:.None })
+    }
+    need(!plan.is_empty(),"no steps")?
+
+    if !s.ui.reload(width,height) { fail CaseError { message:s.ui.error.clone() } }
+    s.ui.update(s.model,s.x,s.y,0.0)
+    let rows=""
+    let failed=""
+    for i in 0..plan.len() {
+        let result=ProbeResult { step:i }
+        let error=step(mut s,plan[i].command,mut result)
+        result.clock=s.ui.clock
+        result.layouts=s.ui.layouts
+        result.paints=s.ui.paints
+        result.draws=s.ui.draws
+        result.atlas_bytes=s.ui.atlas.bytes.len()
+        result.gpu=s.ui.pages[0].gpu
+        result.pointer=[s.x,s.y]
+        let row=row_json(result,plan[i].command)
+        let errors:Vec<str> = []
+        if !error.is_empty() { errors.push(move error) }
+        else if plan[i].expect is .Some(expect) {
+            match try std.json.Value.parse(row) {
+                .Ok(v) => errors=checked(v,expect)
+                .Err(e) => errors.push("report: ${e.format()}")
+            }
+        }
+        if i>0 { rows.push(",") }
+        if errors.is_empty() { rows.push(row); continue }
+        rows.push(row[0..row.len()-1])
+        rows.push(",\"errors\":${std.json.encode<Vec<str>>(errors)}}")
+        failed="\"failed_step\":$i,"
+        break
+    }
+    Report { status:if failed.is_empty() { 0 } else { 1 },
+        json:"{\"version\":1,\"ok\":${failed.is_empty()},$failed\"viewport\":[$width,$height],\"steps\":[$rows]}" }
+}

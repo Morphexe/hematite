@@ -212,3 +212,23 @@ test "a failed reload names the cause and keeps the last document" {
         assert ui.epoch==1 && d.text_content(d.root).contains("One")
     }
 }
+
+test "a case clicks, checks and reports the first failure" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("ui")?
+        std.sys.Fs.write("ui/index.html",std.bytes.of_str("<button data-event='buy' data-key='B'>Buy  {{n}}</button>"))?
+        std.sys.Fs.write("ui/style.css",std.bytes.of_str("body{margin:0}button{width:100px;height:40px}"))?
+        let head="{\"width\":320,\"height\":200,\"bindings\":{\"n\":\"2\"},\"steps\":["
+        let click="{\"click\":\"button\",\"expect\":{\"events\":[\"buy\"],\"key\":66}}"
+        let good=run_case("$head$click,{\"inspect\":\"button\",\"expect\":{\"count\":1,\"text\":\"Buy 2\",\"box\":[0,0,100,40.0],\"attributes\":{\"data-event\":\"buy\"},\"styles\":{\"width\":\"100px\"}}}]}",CaseOptions {})
+        assert good.status==0 && (try std.json.Value.parse(good.json)).is_ok()
+        let bad=run_case("$head$click,{\"inspect\":\"button\",\"expect\":{\"text\":\"Sell\"}},$click]}",CaseOptions {})
+        assert bad.status==1 && bad.json.contains("\"failed_step\":1") && !bad.json.contains("\"step\":2")
+        assert run_case("$head{\"click\":\"button\",\"expect\":{\"events\":[]}}]}",CaseOptions {}).status==1
+        assert run_case("$head{\"click\":\"p\"}]}",CaseOptions {}).status==1
+        for wrong in ["{\"clik\":\"button\"}","{\"click\":3}","{\"advance\":-1}","{\"key\":\"F1\"}","{\"click\":\"button\",\"expect\":{\"evnts\":[]}}","{\"click\":\"a\",\"hover\":\"a\"}"] {
+            assert run_case("$head$wrong]}",CaseOptions {}).status==2
+        }
+        assert run_case("{\"width\":320",CaseOptions {}).status==2
+    }
+}

@@ -1,13 +1,13 @@
 # Replaying and testing a page
 
-`replay.py` loads a page without a window, performs steps, and prints one JSON object. It needs Python 3.10 and Blood
-0.0.23 on `PATH`, or in `BLOOD`. Run `blood pkg fetch` once after cloning; the first replay builds the tool.
+`replay.main` loads a page without a window, performs steps, and prints one JSON object. It needs only Blood 0.0.23. Run
+`blood pkg fetch` once after cloning.
 
 ```sh
-python replay.py --describe
-python replay.py examples/shop/case.json
-python replay.py examples/shop/case.json --inspect ".item" --style color
-python replay.py examples/rpg/case.json --png build/rpg.png
+blood run replay.main -- --describe
+blood run replay.main -- examples/shop/case.json
+blood run replay.main -- examples/shop/case.json --inspect ".item" --style color
+blood run replay.main -- examples/rpg/case.json --png build/rpg.png
 ```
 
 Exit 0 means passed, 1 a failed action or check (see `failed_step`), 2 input that could not be read, built or loaded.
@@ -37,15 +37,29 @@ The page is `index.html` and `style.css` beside the case, or in `--ui`.
 - `--software` and `--png` use the software painter, which draws no charts or backdrop blur. For the GPU picture, use
   `python tools/preview.py CASE OUT.png`.
 
+## In your game's tests
+
+```blood
+test "the shop sells" {
+    provide { std.sys.SystemFs } {
+        let case=std.sys.Fs.read_text("ui/shop.json")?
+        let report=hematite.run_case(case,hematite.CaseOptions { directory:"ui" })
+        assert report.status==0
+    }
+}
+```
+
+`report.json` is the same report the tool prints.
+
 ## Working on Hematite
 
 ```sh
 blood pkg fetch   # once after cloning
 blood test --release hematite
-for name in rpg shop vitals; do python replay.py examples/$name/case.json; done
+for name in rpg shop vitals; do blood run replay.main -- examples/$name/case.json; done
 ```
 
-- `hematite/` is the library, `tools/replay/` prints what its `probe.blood` reports, `shaders/` is the GPU side.
+- `hematite/` is the library, `tools/replay/` is the command line for its `case.blood`, `shaders/` is the GPU side.
 - `hematite/draw.blood` writes the command stream, `shaders/` reads it and `moving_hit` repeats its motion for the pointer.
   Change them together, and [docs/rendering.md](docs/rendering.md) too.
 - After a visible change, render the examples again into `docs/media/` with `tools/preview.py`.

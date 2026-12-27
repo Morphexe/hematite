@@ -1,8 +1,7 @@
-/// Windowless entry point for replay.py. The script owns assertions and diagnostics;
-/// selectors, bindings, input and layout go through the same code as in a game.
+/// The steps of a case. Selectors, bindings, input and layout go through the same
+/// code as in a game; case.blood reads cases and checks what these steps report.
 namespace hematite
 
-@derive(std.Json)
 struct Command {
     op:str
     selector:str
@@ -11,24 +10,7 @@ struct Command {
     number:f64
     properties:Vec<str>
 }
-@derive(std.Json)
-struct Row { key:str, title:str, detail:str }
-@derive(std.Json)
-struct ListInput { name:str, rows:Vec<Row> }
-@derive(std.Json)
-struct Request {
-    directory:str
-    width:u32
-    height:u32
-    software:bool
-    bindings:Vec<Field>
-    lists:Vec<ListInput>
-    steps:Vec<Command>
-}
-
-@derive(std.Json)
 struct Field { name:str, value:str }
-@derive(std.Json)
 struct Element {
     node:u32
     parent:u32
@@ -44,10 +26,8 @@ struct Element {
     disabled:bool
     hittable:bool
 }
-@derive(std.Json)
 struct ProbeResult {
     step:u64
-    error:str=""
     elements:Vec<Element> = []
     events:Vec<str> = []
     sounds:Vec<str> = []
@@ -210,45 +190,4 @@ priv fn dump(mut s:Session,path:str) -> bool needs { std.sys.Fs } {
         s.atlas_sent=s.ui.atlas.bytes.len()
     }
     true
-}
-
-priv fn decode(bytes:[u8]) -> Request fails { std.json.Bad } { std.json.decode_bytes<Request>(bytes)? }
-
-/// The outcome of a replay: one JSON object for each step that ran. Status 0
-/// is success, 1 a failed step and 2 a request or document that did not load.
-pub struct Replay {
-    pub status:u8=0
-    pub error:str=""
-    pub rows:Vec<str> = []
-}
-
-pub fn run_scenario(path:str) -> Replay needs { std.sys.Fs } {
-    let .Some(bytes)=(try std.sys.Fs.read(path)).ok() else { return Replay { status:2,error:"$path: cannot read request" } }
-    let .Some(request)=(try decode(bytes)).ok() else { return Replay { status:2,error:"$path: invalid request" } }
-    let out=Replay {}
-    let s=Session { ui:Ui { directory:request.directory.clone() } }
-    for list in request.lists {
-        let rows:Vec<Item> = []
-        for r in list.rows { rows.push(Item { key:r.key.clone(),title:r.title.clone(),detail:r.detail.clone() }) }
-        s.ui.list(list.name,move rows)
-    }
-    for field in request.bindings { s.ui.set(field.name,field.value) }
-    if !s.ui.reload(request.width,request.height) { return Replay { status:2,error:s.ui.error.clone() } }
-    if request.software { s.ui.pages[0].gpu=false }
-    s.ui.update(s.model,s.x,s.y,0.0)
-    for i in 0..request.steps.len() {
-        let result=ProbeResult { step:i }
-        let err=step(mut s,request.steps[i],mut result)
-        result.error=move err
-        result.clock=s.ui.clock
-        result.layouts=s.ui.layouts
-        result.paints=s.ui.paints
-        result.draws=s.ui.draws
-        result.atlas_bytes=s.ui.atlas.bytes.len()
-        result.gpu=s.ui.pages[0].gpu
-        result.pointer=[s.x,s.y]
-        out.rows.push(std.json.encode<ProbeResult>(result))
-        if !result.error.is_empty() { out.status=1; break }
-    }
-    out
 }

@@ -16,8 +16,7 @@ Expect other hardware to be slower. The pages are the [examples](../examples).
 | vitals 4K | 0.065 | 83.1 | 154 | 55.3 | 25.9 | 6.1 | 60 | 11 KB | 66 KB |
 
 - **Idle frame**: `ui.update` when no value changed. In `vitals` the heart keeps beating, because the shader moves it.
-  Over 100,000 idle frames for each page, the display list was never rebuilt and the page needed no allocation. (The benchmark
-  counts six, all from its own list of 100 results.)
+  Over 100,000 idle frames for each page, the display list was never rebuilt and the page needed no allocation.
 - **One value changed**: a new number in the page on every frame, the worst case. Bindings, style, layout and the
   display list all run again, for the whole page. Style, Layout and Display list are means of its parts.
 - **Commands** and **Atlas** are the sizes of the two buffers.
@@ -69,12 +68,10 @@ The software painter draws the whole changed area again, so it suits tools, test
 ## Run them
 
 ```sh
-python tools/bench.py build
-python tools/bench.py cpu
-python tools/bench.py gpu       # needs moderngl, numpy and pillow
-python tools/bench.py report
+blood run --release bench.main
+python tools/bench_gpu.py       # needs moderngl, numpy and pillow
 ```
 
-The tables show medians and 99th percentiles. The CPU benchmark was run twice, and every idle and changed-value median
-was within 7% of the first run. [tools/bench.py](../tools/bench.py) and [tools/bench/main.blood](../tools/bench/main.blood)
+The tables show medians and 99th percentiles. The CPU benchmark was run three times, and every idle and changed-value median
+was within 10% of these tables. [tools/bench/main.blood](../tools/bench/main.blood) and [tools/bench_gpu.py](../tools/bench_gpu.py)
 have the details.

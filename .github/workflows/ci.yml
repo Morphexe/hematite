@@ -44,7 +44,7 @@ jobs:
       - name: Build the benchmark
         run: blood build bench.main -o build/bench.exe
       - name: Replay the examples
-        run: for name in rpg shop vitals; do python replay.py "examples/$name/case.json" >"build/$name.json" || { cat "build/$name.json"; exit 1; }; done
+        run: for name in rpg shop vitals; do blood run --release replay.main -- "examples/$name/case.json" >"build/$name.json" || { cat "build/$name.json"; exit 1; }; done
       - name: Compile the shaders
         if: runner.os == 'Linux'
         run: |

@@ -1,32 +1,53 @@
-/// CPU cost of Ui.update for one page. Run by tools/bench.py, which prepares the folder.
+/// CPU cost of Ui.update for the examples, as Markdown tables. See docs/benchmarks.md.
+/// Run from the repository root, with nothing else running: blood run --release bench.main
 namespace bench
+
+struct Sample {
+    changed:u64
+    changed_p99:u64
+    style:u64
+    layout:u64
+    paint:u64
+    idle:u64
+    idle_allocs:u64
+    idle_rebuilt:u64
+    instances:u32
+    commands:u64
+    atlas:u64
+}
 
 priv fn at(sorted: Vec<u64>, percent: u64) -> u64 { sorted[(sorted.len()-1)*percent/100] }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let args = std.os.args()
-    if args.len() != 5 { std.sys.Stdio.eprintln("usage: bench FOLDER BINDING WIDTH HEIGHT ROWS"); return 2 }
-    let width = (std.num.parse_u64(args[2]) ?? 0).to_u32()
-    let height = (std.num.parse_u64(args[3]) ?? 0).to_u32()
-    let ui = hematite.Ui { directory:args[0].clone() }
+/// Nanoseconds as microseconds, with about three digits.
+priv fn us(ns: u64) -> str {
+    if ns < 1000 {
+        let digits = "${1000+ns}"
+        return "0.${digits[1..]}"
+    }
+    if ns < 100_000 { return "${(ns+50)/1000}.${(ns+50)/100%10}" }
+    let whole = (ns+500)/1000
+    if whole < 1000 { return "$whole" }
+    let rest = "${1000+whole%1000}"
+    "${whole/1000},${rest[1..]}"
+}
+
+priv fn measure(folder: str, binding: str, width: u32, height: u32, count: u64, software: bool) -> Option<Sample> needs { std.sys.Fs, std.sys.Stdio } {
+    let ui = hematite.Ui { directory:folder.clone(),software }
     for name in ["health","mana","boss","rate","volume","coins"] { ui.set(name,"50") }
     for name in ["candles","hunter","frenzy","query"] { ui.set(name,"") }
     ui.set("state","Resting")
     ui.set("chosen","nothing")
     let rows: Vec<hematite.Item> = []
-    for i in 0..(std.num.parse_u64(args[4]) ?? 0) {
-        rows.push(hematite.Item { key:"${i%10}",title:"Vial of blood, lot $i",detail:"${i*7%300}" })
-    }
+    for i in 0..count { rows.push(hematite.Item { key:"${i%10}",title:"Vial of blood, lot $i",detail:"${i*7%300}" }) }
     ui.list("goods",move rows)
-
-    if !ui.reload(width,height) { std.sys.Stdio.eprintln(ui.error); return 1 }
+    if !ui.reload(width,height) { std.sys.Stdio.eprintln(ui.error); return .None }
     let model = hematite.Model { key:'1' }
-    ui.update(model,-1.0,-1.0,0.0)
+    let frame = 1.0/60.0
 
     // Let entrances finish and every digit reach the atlas.
     for i in 0u64..120 {
-        ui.set(args[1],"${10+i%90}")
-        ui.update(model,-1.0,-1.0,1.0/60.0)
+        ui.set(binding,"${10+i%90}")
+        ui.update(model,-1.0,-1.0,frame)
     }
 
     // One value changes every frame: bindings, style, layout and display list.
@@ -39,31 +60,58 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let i: u64 = 0
     while i < 1000 && (i < 30 || std.perf.now_ns()-started < 1_000_000_000) {
         let t = std.perf.now_ns()
-        ui.set(args[1],"${10+i%90}")
-        ui.update(model,-1.0,-1.0,1.0/60.0)
+        ui.set(binding,"${10+i%90}")
+        ui.update(model,-1.0,-1.0,frame)
         changed.push(std.perf.now_ns()-t)
         i += 1
     }
     changed.sort()
-    let style = ui.style_ns/i
-    let layout = ui.layout_ns/i
-    let list = ui.draw_ns/i
     ui.profile = false
 
     // Nothing changes. Transitions end first; endless animations keep running.
-    for _ in 0..120 { ui.update(model,-1.0,-1.0,1.0/60.0) }
+    for _ in 0..120 { ui.update(model,-1.0,-1.0,frame) }
     let version = ui.version
-    let allocs = std.perf.heap_allocs()
-    let idle: Vec<u64> = []
     let n: u64 = if ui.draws > 0 { 1000 } else { 1 }
-    for _ in 0..100 {
+    let idle: Vec<u64> = Vec.filled(100,0)
+    let allocs = std.perf.heap_allocs()
+    for j in 0..100 {
         let t = std.perf.now_ns()
-        for _ in 0..n { ui.update(model,-1.0,-1.0,1.0/60.0) }
-        idle.push((std.perf.now_ns()-t)/n)
+        for _ in 0..n { ui.update(model,-1.0,-1.0,frame) }
+        idle[j] = (std.perf.now_ns()-t)/n
     }
     let idle_allocs = std.perf.heap_allocs()-allocs
     let rebuilt = ui.version-version
     idle.sort()
-    std.sys.Stdio.eprintln("change_p50=${at(changed,50)} change_p99=${at(changed,99)} frames=$i style=$style layout=$layout paint=$list idle_p50=${at(idle,50)} idle_p99=${at(idle,99)} idle_frames=${n*100} idle_allocs=$idle_allocs idle_rebuilt=$rebuilt instances=${ui.draws} commands=${ui.header.len()*4} atlas=${ui.atlas.bytes.len()}")
+    .Some(Sample { changed:at(changed,50),changed_p99:at(changed,99),style:ui.style_ns/i,layout:ui.layout_ns/i,paint:ui.draw_ns/i,
+        idle:at(idle,50),idle_allocs,idle_rebuilt:rebuilt,instances:ui.draws,commands:ui.header.len()*4,atlas:ui.atlas.bytes.len() })
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let pages = [("rpg","health"),("shop","coins"),("vitals","rate")]
+    let sizes = [("1080p",1920u32,1080u32),("4K",3840u32,2160u32)]
+    let out = "| Page | Idle frame | One value changed | p99 | Style | Layout | Display list | Instances | Commands | Atlas |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+    let allocs: u64 = 0
+    let rebuilt: u64 = 0
+    for page in pages {
+        for size in sizes {
+            let .Some(s) = measure("examples/${page.0}",page.1,size.1,size.2,8,false) else { return 1 }
+            allocs += s.idle_allocs
+            rebuilt += s.idle_rebuilt
+            out.push("| ${page.0} ${size.0} | ${us(s.idle)} | ${us(s.changed)} | ${us(s.changed_p99)} | ${us(s.style)} | ${us(s.layout)} | ${us(s.paint)} | ${s.instances} | ${(s.commands+512)/1024} KB | ${(s.atlas+512)/1024} KB |\n")
+        }
+    }
+    out.push("\nWhile idle: $allocs allocations, $rebuilt rebuilds\n\n| Rows in the list | Idle frame | One value changed | p99 | Instances |\n|---|---:|---:|---:|---:|\n")
+    for rows in [10u64,100,1000] {
+        let .Some(s) = measure("examples/shop","coins",1920,1080,rows,false) else { return 1 }
+        out.push("| $rows | ${us(s.idle)} | ${us(s.changed)} | ${us(s.changed_p99)} | ${s.instances} |\n")
+    }
+    out.push("\n| Page | Software, one value changed | p99 | Of that, painting |\n|---|---:|---:|---:|\n")
+    for page in pages {
+        for size in sizes {
+            let .Some(s) = measure("examples/${page.0}",page.1,size.1,size.2,8,true) else { return 1 }
+            out.push("| ${page.0} ${size.0} | ${us(s.changed)} | ${us(s.changed_p99)} | ${us(s.paint)} |\n")
+        }
+    }
+    if (try std.sys.Stdio.write_out(out)).is_err() { return 1 }
     0
 }

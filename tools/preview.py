@@ -9,58 +9,54 @@ buffers and GLSL 4.60. MP4 needs ffmpeg on PATH; so do GIFs, for a good palette.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 
 import moderngl
 import numpy as np
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-import replay  # noqa: E402
 
 GLIDE = 0.35  # seconds the drawn pointer takes to reach the next target
 
 
-def expand(steps, fps):
-    """Cut every advance into frames and ask for the display list after each one."""
-    out, owed = [], 0.0
+def expand(steps, job, fps):
+    """Cut every advance into frames and save the display list after each one."""
+    out, owed, count = [], 0.0, 0
     for step in steps:
         if "advance" not in step:
             out.append({k: v for k, v in step.items() if k != "expect"})
             continue
         owed += step["advance"]*fps/1000
         for _ in range(int(owed)):
-            out += [{"advance": 1000/fps}, "frame"]
+            out += [{"advance": 1000/fps}, {"frame": str(job/f"{count:05d}")}]
+            count += 1
         owed -= int(owed)
     return out
 
 
-def requests(case, folder, job, fps):
-    args = SimpleNamespace(size=None, inspect=None, style=[], software=False, png=None)
-    steps, count = [], 0
-    for step in expand(case["steps"], fps):
-        if step == "frame":
-            command = replay.command("advance", 0)
-            command.update(op="frame", value=str(job/f"{count:05d}"))
-            steps.append(command)
-            count += 1
-        else:
-            request, _ = replay.prepare({**case, "steps": [step]}, args, folder, None)
-            steps += request["steps"]
-    request, _ = replay.prepare({**case, "steps": [{"advance": 0}]}, args, folder, None)
-    request["steps"] = steps
-    return request
+def replay(case, folder, job):
+    """Run a case with tools/replay and return its steps."""
+    blood = os.environ.get("BLOOD") or shutil.which("blood")
+    if not blood:
+        sys.exit("blood is not on PATH; install Blood 0.0.23 or set BLOOD to the program")
+    path = job/"case.json"
+    path.write_text(json.dumps(case), encoding="utf8")
+    run = subprocess.run([blood, "run", "--release", "replay.main", "--", str(path), "--ui", str(folder)],
+                         cwd=ROOT, capture_output=True, encoding="utf8")
+    if run.returncode:
+        sys.exit((run.stderr+run.stdout[-2000:]).strip())
+    return json.loads(run.stdout)["steps"]
 
 
-def pointers(rows, steps, fps):
+def pointers(rows, fps):
     """Pointer position per frame, gliding ahead of each jump."""
-    raw = [row["pointer"] for row, step in zip(rows, steps) if step["op"] == "frame"]
+    raw = [row["pointer"] for row in rows if row["op"] == "frame"]
     path = [list(p) for p in raw]
     n = max(1, round(GLIDE*fps))
     for i in range(1, len(raw)):
@@ -157,11 +153,8 @@ def main():
     folder = args.scenario.parent.resolve()
     with tempfile.TemporaryDirectory(prefix="hematite-") as tmp:
         job = Path(tmp)
-        request = requests(case, folder, job, args.fps)
-        rows = replay.execute(request, job)
-        if rows[-1]["error"]:
-            sys.exit(f"step {rows[-1]['step']}: {rows[-1]['error']}")
-        path = pointers(rows, request["steps"], args.fps)
+        rows = replay({**case, "steps": expand(case["steps"], job, args.fps)}, folder, job)
+        path = pointers(rows, args.fps)
         view = Renderer(case["width"], case["height"], folder/case["scene"] if "scene" in case else None)
         last = len(path)-1
         wanted = min(last, round(args.at*args.fps)) if args.at is not None else last

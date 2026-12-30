@@ -37,6 +37,8 @@ struct Page {
     seek_focus:bool=false
     sounds:Vec<str> = []
     rebind: bool = false
+    /// Tokens whose values changed since the last update.
+    stale: Vec<str> = []
     doc: dom.Document
     engine: css.Engine
     styles: css.Styles
@@ -145,12 +147,18 @@ pub fn Ui.set(mut ui: Ui, name: str, value: str) {
         if item.0 == token {
             if item.1 == value { return }
             item.1 = value.clone()
-            if !ui.pages.is_empty() { ui.pages[0].rebind = true }
+            if !ui.pages.is_empty() {
+                ui.pages[0].rebind = true
+                if !ui.pages[0].stale.contains(token) { ui.pages[0].stale.push(move token) }
+            }
             return
         }
     }
+    if !ui.pages.is_empty() {
+        ui.pages[0].rebind = true
+        ui.pages[0].stale.push(token.clone())
+    }
     ui.values.push((move token,value.clone()))
-    if !ui.pages.is_empty() { ui.pages[0].rebind = true }
 }
 
 pub fn Ui.take_events(mut ui: Ui) -> Vec<str> {
@@ -182,8 +190,20 @@ priv fn fill(template: str, values: Vec<(str,str)>) -> str {
     out
 }
 
-priv fn bind(mut page: Page, model: Model, values: Vec<(str,str)>) {
-    for b in page.bindings { put(mut page.doc,b,fill(b.template,values)) }
+/// Whether a template has one of these tokens.
+priv fn names(template: str, tokens: Vec<str>) -> bool {
+    for i in 0..template.len() {
+        if template.byte(i) != '{' { continue }
+        for t in tokens { if template[i..].starts_with(t) { return true } }
+    }
+    false
+}
+
+/// Fill in what changed, or everything.
+priv fn bind(mut page: Page, model: Model, values: Vec<(str,str)>, whole: bool) {
+    let all = whole || page.fresh
+    for b in page.bindings { if all || names(b.template,page.stale) { put(mut page.doc,b,fill(b.template,values)) } }
+    page.stale.clear()
     let chosen = page.fresh || page.model != model
     page.model = model
     page.rebind = false
@@ -585,7 +605,7 @@ pub fn Ui.update(mut ui: Ui, model: Model, x: f32, y: f32, dt: f64) {
     let page = (try ui.pages.pop()).ok() ?? return
     let start=if ui.profile { std.perf.now_ns() } else { 0 }
     if dirty {
-        if page.fresh || page.rebind || page.model != model { bind(mut page,model,ui.values) }
+        if page.fresh || page.rebind || page.model != model { bind(mut page,model,ui.values,ui.whole) }
         if page.hover != over {
             hover(mut page.doc,page.hover,over)
             cue(mut page,over,"data-hover-sound")

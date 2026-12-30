@@ -4,6 +4,7 @@
 
 - Rows with images change in place when the page has the images already. Every change used to need a reload.
 - An image that several elements show is read and kept once.
+- `ui.set` fills in only the elements that name the value. It used to go through every binding of the page.
 
 ## 0.3.1 (2026-12-27)
 

@@ -328,7 +328,17 @@ priv fn unchanged(p: Page, markup: str, rules: str, w:u32, h:u32) -> bool needs 
     true
 }
 
-priv fn resources(mut p: Page, mut db: fonts.FontDb, directory: str) -> str needs { std.sys.Fs } {
+/// Give an <img> the picture of its source. False when that is not loaded.
+priv fn show_picture(mut p: Page, n: base.NodeId) -> bool {
+    let .Some(index) = p.images.find(base.own(p.doc.attr(n,base.atom.SRC) ?? "")) else { return false }
+    p.images.by_node.insert(n.ix,index)
+    p.replaced.insert(n.ix,p.images.items[index].natural())
+    true
+}
+
+/// Load the files that the page names. Images of the page before stay for rows that come later:
+/// then each asks for a reload once at most.
+priv fn resources(mut p: Page, mut db: fonts.FontDb, directory: str, before: Vec<str>) -> str needs { std.sys.Fs } {
     for i in 0..p.doc.nodes.len() {
         let n = base.NodeId { ix:i.to_u32() }
         let font = p.doc.at(n).name == base.atom.LINK && (p.doc.attr(n,base.atom.AS) ?? "") == "font"
@@ -336,23 +346,38 @@ priv fn resources(mut p: Page, mut db: fonts.FontDb, directory: str) -> str need
         if !p.doc.is_connected(n) { continue }
         let .Some(src) = p.doc.attr(n,if font { base.atom.HREF } else { base.atom.SRC }) else { return "an image or font has no source" }
         if src.contains("..") || src.contains(":") || src.contains("\\") || src.starts_with("/") { return "$src: only paths inside the UI folder are allowed" }
-        let path = "$directory/$src"
-        let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return "$src: cannot read file" }
-        p.assets.push(Asset { path:path.clone(),bytes:bytes.clone() })
-        if font { db.add_file(path,move bytes); continue }
-        let pic = if src.ends_with(".svg") {
-            let svg = ""
-            if (try svg.push_utf8(bytes)).is_err() { return "$src: not UTF-8" }
-            let .Some(d) = (try html.parse_xml_checked(svg)).ok() else { return "$src: invalid SVG" }
-            paint.Picture.Vector(move d)
-        } else {
-            paint.probe(move bytes)
+        if font {
+            let path = "$directory/$src"
+            let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return "$src: cannot read file" }
+            p.assets.push(Asset { path:path.clone(),bytes:bytes.clone() })
+            db.add_file(path,move bytes)
+            continue
         }
-        if pic is .Broken { return "$src: unsupported or damaged image" }
-        p.replaced.insert(n.ix,pic.natural())
-        let index = p.images.add_node(n,move pic)
-        p.images.by_url.insert(base.own(src),index)
+        if show_picture(mut p,n) { continue }
+        let wrong = load_picture(mut p,directory,base.own(src))
+        if !wrong.is_empty() { return wrong }
+        let _ = show_picture(mut p,n)
     }
+    for src in before { if p.images.find(src).is_none() { let _ = load_picture(mut p,directory,src) } }
+    ""
+}
+
+/// Returns what is wrong with the file, or nothing.
+priv fn load_picture(mut p: Page, directory: str, src: str) -> str needs { std.sys.Fs } {
+    let path = "$directory/$src"
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return "$src: cannot read file" }
+    let asset = Asset { path,bytes:bytes.clone() }
+    let pic = if src.ends_with(".svg") {
+        let svg = ""
+        if (try svg.push_utf8(bytes)).is_err() { return "$src: not UTF-8" }
+        let .Some(d) = (try html.parse_xml_checked(svg)).ok() else { return "$src: invalid SVG" }
+        paint.Picture.Vector(move d)
+    } else {
+        paint.probe(move bytes)
+    }
+    if pic is .Broken { return "$src: unsupported or damaged image" }
+    p.assets.push(move asset)
+    let _ = p.images.add(src,move pic)
     ""
 }
 
@@ -640,7 +665,10 @@ pub fn Ui.reload(mut ui: Ui, w: u32, h: u32) -> bool needs { std.sys.Fs } {
     // The same system fonts and no others: keep what is known of them.
     let keep=ui.fonts_from==ui.font_files && !markup.contains("<link")
     let db=if keep { std.mem.replace(mut ui.fonts,fonts.FontDb.new()) } else { fonts.FontDb.new() }
-    let missing=resources(mut next,mut db,ui.directory)
+    let before:Vec<str> = []
+    if !ui.pages.is_empty() { for src in ui.pages[0].images.by_url.keys() { before.push(src.clone()) } }
+    before.sort()
+    let missing=resources(mut next,mut db,ui.directory,before)
     if !missing.is_empty() {
         ui.error="$page_path: $missing"
         if keep { ui.fonts=move db }

@@ -410,3 +410,77 @@ test "text for searching is what filling the template gives" {
         assert searched(text,item)==fill(text,tokens(item))
     }
 }
+
+const ICONS:str="<body data-render='gpu'><template id='goods'><div class='cell'><img src='{{item.key}}.svg'><b>{{item.title}}</b></div></template><div id='row' data-each='goods'></div></body>"
+const ICON_RULES:str="body{margin:0}#row{display:flex}.cell{padding:2px;border:1px solid #fff}"
+
+/// Ten pictures of different sizes, as if the page had loaded them.
+priv fn with_icons(mut ui:Ui) -> bool {
+    let page=(try ui.pages.pop()).ok() ?? return false
+    for i in 0u64..10 {
+        let .Some(d)=(try html.parse_xml_checked("<svg xmlns='http://www.w3.org/2000/svg' width='${8+i}' height='${20-i}'><rect width='8' height='8' fill='#f00'/></svg>")).ok() else { return false }
+        let _=page.images.add("$i.svg",paint.Picture.Vector(move d))
+    }
+    for i in 0..page.doc.nodes.len() {
+        let n=base.NodeId { ix:i.to_u32() }
+        if page.doc.at(n).name==base.atom.IMG && page.doc.is_connected(n) && !show_picture(mut page,n) { return false }
+    }
+    ui.pages.push(move page)
+    true
+}
+
+test "rows change their images in place, and draw what a page made afresh draws" {
+    let .Some(p)=pair(ICONS,ICON_RULES,[],11) else { assert false; return }
+    assert with_icons(mut p.quick) && with_icons(mut p.whole)
+    p.quick.update(Model {},-1.0,-1.0,0.016)
+    p.whole.update(Model {},-1.0,-1.0,0.016)
+    assert differs(p)==""
+    let seed=7u64
+    for step in 0..120u64 {
+        // A wheel that turns, and any other edit now and then.
+        let rows=if step%4!=3 { [Item { key:"${(i+step)%10}",title:"${(i+step)%10}" } for i in 0..11u64] } else { edited(p.quick.lists[0].rows,next(mut seed,1000),next(mut seed,540)) }
+        p.quick.list("goods",[copied(r) for r in rows])
+        p.whole.list("goods",move rows)
+        assert !p.quick.lists_changed && !p.whole.lists_changed
+        p.quick.update(Model {},-1.0,-1.0,0.016)
+        p.whole.update(Model {},-1.0,-1.0,0.016)
+        assert differs(p)==""
+        let page=p.quick.pages[0]
+        for row in page.lists[0].rows {
+            let shown=0u64
+            for i in 0..page.doc.nodes.len() {
+                let n=base.NodeId { ix:i.to_u32() }
+                if page.doc.at(n).name!=base.atom.IMG || !page.doc.is_inclusive_ancestor(row.tops[0],n) { continue }
+                shown+=1
+                assert page.images.by_node.lookup(n.ix)==page.images.find("${row.item.key}.svg")
+            }
+            assert shown==1
+        }
+    }
+    // A picture that is not there needs a file.
+    p.quick.list("goods",[Item { key:"none",title:"" }])
+    assert p.quick.lists_changed
+}
+
+test "an image asks for a reload once at most" {
+    provide { std.sys.MemFs } {
+        let folder="ui"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/index.html",ICONS)?
+        std.sys.write_text("$folder/style.css",ICON_RULES)?
+        for i in 0u64..3 { std.sys.write_text("$folder/$i.svg","<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>")? }
+        let ui=Ui { directory:folder }
+        ui.list("goods",[Item { key:"0",title:"" }])
+        assert ui.reload(320,200)
+        for i in 1u64..3 {
+            ui.list("goods",[Item { key:"$i",title:"" }])
+            assert ui.lists_changed && ui.reload(320,200)
+        }
+        let epoch=ui.epoch
+        for i in 0u64..9 {
+            ui.list("goods",[Item { key:"${i%3}",title:"" }])
+            ui.update(Model {},-1.0,-1.0,0.016)
+            assert !ui.lists_changed && ui.epoch==epoch
+        }
+    }
+}

@@ -19,8 +19,12 @@ also use `{{coins}}` and `data-if`.
 ## Lists
 
 `ui.list("goods",rows)` changes rows in place at the next `update`. Scrolling, focus and the other rows stay; an order
-made by dragging goes. If the row's template has images, fonts, styles, `data-use`, `data-each` or `data-world`,
+made by dragging goes. If the row's template has fonts, styles, `data-use`, `data-each` or `data-world`,
 `ui.lists_changed` becomes true instead: call `reload`, which starts the page afresh.
+
+Rows with images change in place too, as long as the page has loaded those files, in whatever element. An image that
+is new to the page asks for one reload, and is kept from then on. A list whose rows have images ignores `data-virtual`,
+and one whose `src` names a value from `ui.set` always asks for a reload.
 
 `ui.list_row("goods",2,item)` replaces the third row and does not look at the others, for lists too long to compare.
 

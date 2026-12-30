@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Rows with images change in place when the page has the images already. Every change used to need a reload.
+- An image that several elements show is read and kept once.
+
 ## 0.3.1 (2026-12-27)
 
 - Animations that run are kept through a change, not made again from their keyframes. Pages with many of them change in

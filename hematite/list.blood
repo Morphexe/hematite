@@ -39,6 +39,8 @@ struct List {
     keys:Vec<str>
     text:str
     field:str
+    /// Templates of the sources of images.
+    sources:Vec<str> = []
     /// In document order. Rows that went are kept for the next that come.
     rows:Vec<Row> = []
     spare:Vec<Row> = []
@@ -66,8 +68,8 @@ struct List {
 const MARGIN:u64=4
 
 /// Replace the rows of `data-each=name`. Values are data, never HTML. Rows change in place and
-/// keep scrolling and focus, except where a template has images, fonts, styles, data-use,
-/// data-each or data-world: then lists_changed asks for a reload.
+/// keep scrolling and focus, except where a template has fonts, styles, data-use, data-each or
+/// data-world, or a row needs an image that is not loaded: then lists_changed asks for a reload.
 pub fn Ui.list(mut ui:Ui,name:str,move rows:Vec<Item>) {
     let at=0u64
     while at<ui.lists.len() && ui.lists[at].name!=name { at+=1 }
@@ -217,14 +219,21 @@ priv fn each(mut d:dom.Document,lists:Vec<Items>,mut made:Set<u32>) -> Option<Ve
             for v in el.attrs { if has_token(fill(v.value,blank())) { list.shared=true } }
             if el.kind is .Element {
                 if el.parent==content { count+=1 }
-                if el.name==base.atom.IMG || el.name==base.atom.LINK || el.name==base.atom.STYLE { list.live=false }
+                if el.name==base.atom.LINK || el.name==base.atom.STYLE { list.live=false }
+                if el.name==base.atom.IMG {
+                    let src=base.own(d.attr(n,base.atom.SRC) ?? "")
+                    // Ui.set cannot change a picture.
+                    if has_token(fill(src,blank())) { list.live=false }
+                    list.sources.push(move src)
+                }
                 for at in fixed { if d.has_attr(n,at) { list.live=false } }
                 if d.attr(n,key) is .Some(v) { list.keys.push(base.own(v)) }
                 if el.parent==content && d.attr(n,filter) is .Some(v) { list.field=base.own(v) }
             }
             n=d.next_in(n,content)
         }
-        list.window=list.live && count==1 && d.has_attr(host,virtual) && d.has_attr(host,port)
+        // Rows that come into view cannot load files.
+        list.window=list.live && list.sources.is_empty() && count==1 && d.has_attr(host,virtual) && d.has_attr(host,port)
         if list.window {
             list.above=d.create_element("hematite-space")
             list.below=d.create_element("hematite-space")
@@ -254,6 +263,24 @@ priv fn each(mut d:dom.Document,lists:Vec<Items>,mut made:Set<u32>) -> Option<Ve
 priv fn valid(list:List,item:Item) -> bool {
     for template in list.keys { if key_code(fill(template,tokens(item))).is_none() { return false } }
     true
+}
+
+/// Whether every image of a row for this item is loaded.
+priv fn loaded(p:Page,list:List,item:Item) -> bool {
+    for template in list.sources { if p.images.find(fill(template,tokens(item))).is_none() { return false } }
+    true
+}
+
+/// The images of a row, after its sources were filled in.
+priv fn show_pictures(mut p:Page,list:List,row:Row) {
+    if list.sources.is_empty() { return }
+    for top in row.tops {
+        let n=top
+        while n.is_some() {
+            if p.doc.at(n).name==base.atom.IMG { let _=show_picture(mut p,n) }
+            n=p.doc.next_in(n,top)
+        }
+    }
 }
 
 /// A row is about to go: nothing may point at it any more.
@@ -288,6 +315,7 @@ priv fn take_row(mut p:Page,mut list:List,id:u32,item:Item,values:Vec<(str,str)>
     row.id=id
     row.item=copied(item)
     fill_row(mut p.doc,row,values,false)
+    show_pictures(mut p,list,row)
     choose(mut p,row.keys,p.model)
     row
 }
@@ -297,7 +325,7 @@ priv fn renew(mut p:Page,items:Items,edit:Edit,values:Vec<(str,str)>) -> bool {
     for list in p.lists {
         if list.name!=items.name { continue }
         if !list.live { return false }
-        for i in edit.head..edit.now-edit.tail { if !valid(list,items.rows[i]) { return false } }
+        for i in edit.head..edit.now-edit.tail { if !valid(list,items.rows[i]) || !loaded(p,list,items.rows[i]) { return false } }
     }
     let lists=std.mem.replace(mut p.lists,[])
     for list in mut lists {
@@ -361,6 +389,7 @@ priv fn change_rows(mut p:Page,mut list:List,items:Vec<Item>,edit:Edit,values:Ve
     let both=edit.both()
     for i in edit.head..both {
         reuse(mut p,mut list.rows[i],i.to_u32(),items[i],values)
+        show_pictures(mut p,list,list.rows[i])
         pass(mut p,list,list.rows[i])
     }
     if edit.old==edit.now { return }

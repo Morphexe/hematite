@@ -37,8 +37,9 @@ struct Page {
     seek_focus:bool=false
     sounds:Vec<str> = []
     rebind: bool = false
-    /// Tokens whose values changed since the last update.
-    stale: Vec<str> = []
+    /// Which bindings name a token, and those whose value changed since the last update.
+    users: Map<str,Vec<u32>> = Map.new()
+    stale: Vec<u32> = []
     doc: dom.Document
     engine: css.Engine
     styles: css.Styles
@@ -96,6 +97,8 @@ pub struct Ui {
     pub error: str = ""
     pages: Vec<Page> = []
     values: Vec<(str,str)> = []
+    /// Where each token is in values.
+    places: Map<str,u32> = Map.new()
     lists:Vec<Items> = []
     pub lists_changed:bool=false
     pub heap_allocs:u64=0
@@ -115,6 +118,7 @@ pub struct Ui {
     pub clock:f32=0.0
     pub layouts:u64=0
     pub paints:u64=0
+    pub bind_ns:u64=0
     pub style_ns:u64=0
     pub layout_ns:u64=0
     pub draw_ns:u64=0
@@ -143,22 +147,16 @@ priv fn key_code(value: str) -> Option<u64> {
 /// Bind text or a CSS value without serializing or reparsing the DOM.
 pub fn Ui.set(mut ui: Ui, name: str, value: str) {
     let token = "{{$name}}"
-    for item in mut ui.values {
-        if item.0 == token {
-            if item.1 == value { return }
-            item.1 = value.clone()
-            if !ui.pages.is_empty() {
-                ui.pages[0].rebind = true
-                if !ui.pages[0].stale.contains(token) { ui.pages[0].stale.push(move token) }
-            }
-            return
-        }
+    if ui.places.lookup(token) is .Some(at) {
+        if ui.values[at].1 == value { return }
+        ui.values[at].1 = value.clone()
+    } else {
+        ui.places.insert(token.clone(),ui.values.len().to_u32())
+        ui.values.push((token.clone(),value.clone()))
     }
-    if !ui.pages.is_empty() {
-        ui.pages[0].rebind = true
-        ui.pages[0].stale.push(token.clone())
-    }
-    ui.values.push((move token,value.clone()))
+    if ui.pages.is_empty() { return }
+    ui.pages[0].rebind = true
+    for i in ui.pages[0].users.lookup(token) ?? [] { ui.pages[0].stale.push(i) }
 }
 
 pub fn Ui.take_events(mut ui: Ui) -> Vec<str> {
@@ -190,19 +188,47 @@ priv fn fill(template: str, values: Vec<(str,str)>) -> str {
     out
 }
 
-/// Whether a template has one of these tokens.
-priv fn names(template: str, tokens: Vec<str>) -> bool {
-    for i in 0..template.len() {
-        if template.byte(i) != '{' { continue }
-        for t in tokens { if template[i..].starts_with(t) { return true } }
+/// The next token of a template from `i` on: where it begins and ends.
+priv fn token_at(template: str, i: u64) -> Option<(u64,u64)> {
+    let from = i
+    while from+4 <= template.len() {
+        if template.byte(from) != '{' || template.byte(from+1) != '{' || template.byte(from+2) == '{' { from += 1; continue }
+        let to = from+2
+        while to+2 <= template.len() && !(template.byte(to) == '}' && template.byte(to+1) == '}') && template.byte(to) != '{' { to += 1 }
+        if to+2 > template.len() { return .None }
+        if template.byte(to) == '{' { from = to; continue }
+        return .Some((from,to+2))
     }
-    false
+    .None
+}
+
+/// As fill does, but finds each value by its name and not by trying them all.
+priv fn fill_known(template: str, values: Vec<(str,str)>, places: Map<str,u32>) -> str {
+    let out = ""
+    let i = 0u64
+    while token_at(template,i) is .Some(t) {
+        out.push(template[i..t.0])
+        let token = template[t.0..t.1]
+        if places.lookup(base.own(token)) is .Some(at) { out.push(values[at].1) } else { out.push(token) }
+        i = t.1
+    }
+    out.push(template[i..])
+    out
 }
 
 /// Fill in what changed, or everything.
-priv fn bind(mut page: Page, model: Model, values: Vec<(str,str)>, whole: bool) {
-    let all = whole || page.fresh
-    for b in page.bindings { if all || names(b.template,page.stale) { put(mut page.doc,b,fill(b.template,values)) } }
+priv fn bind(mut page: Page, model: Model, values: Vec<(str,str)>, places: Map<str,u32>, whole: bool) {
+    if whole || page.fresh { for b in page.bindings { put(mut page.doc,b,fill(b.template,values)) } }
+    else {
+        // In document order, as when all are filled in.
+        page.stale.sort()
+        let due = std.mem.replace(mut page.stale,[])
+        for k in 0..due.len() {
+            let i = due[k]
+            if k > 0 && due[k-1] == i { continue }
+            put(mut page.doc,page.bindings[i],fill_known(page.bindings[i].template,values,places))
+        }
+    }
     page.stale.clear()
     let chosen = page.fresh || page.model != model
     page.model = model
@@ -335,7 +361,18 @@ priv fn compile_lists(markup:str,rules:str,width:u32,height:u32,lists:Vec<Items>
     for i in 0..doc.nodes.len() { if control(doc,base.NodeId { ix:i.to_u32() }) { controls.insert(i.to_u32()) } }
     let body = doc.find(doc.root,base.atom.BODY)
     let gpu = attr(doc,body,"data-render")=="gpu"
-    .Some(Page { gpu,doc:move doc, engine:move engine, styles:move styles, viewport, selected,
+    let users: Map<str,Vec<u32>> = Map.new()
+    for i in 0..bindings.len() {
+        let from = 0u64
+        while token_at(bindings[i].template,from) is .Some(t) {
+            let token = base.own(bindings[i].template[t.0..t.1])
+            let all = users.lookup(token) ?? []
+            all.push(i.to_u32())
+            users.insert(token,move all)
+            from = t.1
+        }
+    }
+    .Some(Page { gpu,users:move users,doc:move doc, engine:move engine, styles:move styles, viewport, selected,
         bindings:move bindings, lists:move rows, ports:move ports, filtered:move filtered, controls:move controls, keyed:move keyed, anchors:move anchors, images:paint.Images.new(), replaced:Map.new(), cache:paint.Cache.new() })
 }
 
@@ -605,7 +642,8 @@ pub fn Ui.update(mut ui: Ui, model: Model, x: f32, y: f32, dt: f64) {
     let page = (try ui.pages.pop()).ok() ?? return
     let start=if ui.profile { std.perf.now_ns() } else { 0 }
     if dirty {
-        if page.fresh || page.rebind || page.model != model { bind(mut page,model,ui.values,ui.whole) }
+        if page.fresh || page.rebind || page.model != model { bind(mut page,model,ui.values,ui.places,ui.whole) }
+        if ui.profile { ui.bind_ns+=std.perf.now_ns()-start }
         if page.hover != over {
             hover(mut page.doc,page.hover,over)
             cue(mut page,over,"data-hover-sound")

@@ -462,6 +462,14 @@ test "rows change their images in place, and draw what a page made afresh draws"
     assert p.quick.lists_changed
 }
 
+test "values found by name fill a template as trying them all does" {
+    let ui=Ui {}
+    for v in [("a","1"),("long_name","{{a}}"),("ż","ó"),("empty","")] { ui.set(v.0,v.1) }
+    for text in ["","{{a}}","x{{a}}y{{long_name}}{{ż}}z","{{{a}}}","{{a}{{a}}","{{a","{{none}}{{a}}","{{empty}}","}}{{","ż{{a}}ż {a} {{","{{ {{a}}"] {
+        assert fill_known(text,ui.values,ui.places)==fill(text,ui.values)
+    }
+}
+
 test "an image asks for a reload once at most" {
     provide { std.sys.MemFs } {
         let folder="ui"

@@ -42,7 +42,7 @@ matters: one value changed beside 100,000 rows takes 22 µs, and scrolling them 
 You need Blood 0.0.23 and Clang 16 or newer.
 
 ```sh
-blood pkg add github:Morphexe/hematite@v0.3.1 --path hematite --caps .Fs
+blood pkg add github:Morphexe/hematite@v0.3.2 --path hematite --caps .Fs
 ```
 
 `ui/index.html`:
